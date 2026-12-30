@@ -171,12 +171,25 @@ int health() {
     });
 }
 
+// Prints what can follow these words, one per line, for completions/pc.bash.
+int complete(const std::vector<std::string>& before) {
+    if (before.empty()) {
+        for (const char* command : {"ram", "disk", "clean", "repos", "health", "help"}) std::println("{}", command);
+    } else if (before[0] == "clean") {
+        const auto exists = [](const auto& folder) { return access((home() + "/" + folder).c_str(), F_OK) == 0; };
+        for (const auto& c : caches())
+            if (!std::ranges::contains(before, c.name) && std::ranges::any_of(c.folders, exists)) std::println("{}", c.name);
+    }
+    return 0;
+}
+
 int start(const std::vector<std::string>& args) {
     if (args.empty()) {
         if (isatty(STDIN_FILENO) && on_screen()) return dashboard();
         return ram();  // no screen to take over
     }
     const std::string& what = args[0];
+    if (what == "--complete") return complete({args.begin() + 1, args.end()});
     if (what == "help" || std::ranges::any_of(args, [](const auto& a) { return a == "-h" || a == "--help"; })) {
         std::print("{}", USAGE);
         return 0;

@@ -25,3 +25,4 @@ if(ENABLE_SANITIZERS)
 endif()
 
 install(TARGETS pc RUNTIME DESTINATION bin)
+install(FILES completions/pc.bash DESTINATION share/bash-completion/completions RENAME pc)

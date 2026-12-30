@@ -18,6 +18,9 @@ In the dashboard, `1` to `5` or `Tab` switch pages, the bottom line lists the ke
     cmake --build build
     cmake --install build --prefix ~/.local
 
+This also installs Tab completion for bash (it needs the `bash-completion` package). Open a new
+terminal, then `pc clean ` and Tab lists the caches on this computer.
+
 Add `-DENABLE_SANITIZERS=ON` for a build that catches memory errors.
 
 ## What it can change
@@ -40,3 +43,4 @@ Everything else only reads.
 | `src/repos.cpp`, `src/health.cpp` | Git projects, health checks |
 | `src/views.cpp` | What each page looks like |
 | `src/dashboard.cpp` | The live loop and keys |
+| `completions/pc.bash` | Tab completion; asks `pc --complete` for the choices |
