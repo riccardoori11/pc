@@ -108,17 +108,18 @@ std::string tilde(const std::string& path) {
 
 namespace {
 
-// Starts argv with no input and no error output; stdout goes to out_fd, or nowhere if -1.
-pid_t spawn(const std::vector<std::string>& argv, int out_fd) {
+// Starts argv with no input. Output goes to out_fd, or nowhere if -1; errors only if asked for.
+pid_t spawn(const std::vector<std::string>& argv, int out_fd, bool with_errors = false) {
     std::vector<char*> args;
     for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
     args.push_back(nullptr);
     posix_spawn_file_actions_t io;
     posix_spawn_file_actions_init(&io);
     posix_spawn_file_actions_addopen(&io, 0, "/dev/null", O_RDONLY, 0);
-    posix_spawn_file_actions_addopen(&io, 2, "/dev/null", O_WRONLY, 0);
     if (out_fd >= 0) posix_spawn_file_actions_adddup2(&io, out_fd, 1);
     else posix_spawn_file_actions_addopen(&io, 1, "/dev/null", O_WRONLY, 0);
+    if (with_errors) posix_spawn_file_actions_adddup2(&io, 1, 2);
+    else posix_spawn_file_actions_addopen(&io, 2, "/dev/null", O_WRONLY, 0);
     pid_t pid = -1;
     int err = posix_spawnp(&pid, args[0], &io, nullptr, args.data(), environ);
     posix_spawn_file_actions_destroy(&io);
@@ -127,12 +128,12 @@ pid_t spawn(const std::vector<std::string>& argv, int out_fd) {
 
 }  // namespace
 
-RunResult run(const std::vector<std::string>& argv, int timeout_ms) {
+RunResult run(const std::vector<std::string>& argv, int timeout_ms, bool with_errors) {
     using clock = std::chrono::steady_clock;
     RunResult r;
     int fds[2];
     if (pipe2(fds, O_CLOEXEC) != 0) return r;
-    pid_t pid = spawn(argv, fds[1]);
+    pid_t pid = spawn(argv, fds[1], with_errors);
     close(fds[1]);
     if (pid < 0) {
         close(fds[0]);

@@ -9,6 +9,7 @@ See what this computer is doing, from the terminal. Written in C++23 with no lib
     pc clean NAME...   clear them, after asking
     pc repos           git projects with work only on this computer
     pc health          updates, crashes, services, battery
+    pc update          get the newest pc, build it and install it
 
 In the dashboard, `1` to `5` or `Tab` switch pages, the bottom line lists the keys, and the mouse works.
 
@@ -20,6 +21,9 @@ In the dashboard, `1` to `5` or `Tab` switch pages, the bottom line lists the ke
 
 This also installs Tab completion for bash (it needs the `bash-completion` package). Open a new
 terminal, then `pc clean ` and Tab lists the caches on this computer.
+
+After that, `pc update` does all of it: it gets new commits, builds in the same folder, and
+replaces the installed `pc`. It never overwrites changes of your own in that folder.
 
 Add `-DENABLE_SANITIZERS=ON` for a build that catches memory errors.
 
@@ -41,6 +45,7 @@ Everything else only reads.
 | `src/system.cpp` | Processor, memory, network, battery, apps |
 | `src/disk.cpp` | Folder scanner and cache cleaner |
 | `src/repos.cpp`, `src/health.cpp` | Git projects, health checks |
+| `src/update.cpp` | `pc update` |
 | `src/views.cpp` | What each page looks like |
 | `src/dashboard.cpp` | The live loop and keys |
 | `completions/pc.bash` | Tab completion; asks `pc --complete` for the choices |

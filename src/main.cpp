@@ -14,6 +14,7 @@
 
 #include "dashboard.hpp"
 #include "terminal.hpp"
+#include "update.hpp"
 #include "views.hpp"
 
 namespace {
@@ -28,6 +29,7 @@ pc clean           which caches can be cleared
 pc clean NAME...   clear them, after asking
 pc repos           git projects with work only on this computer
 pc health          updates, crashes, services, battery
+pc update          get the newest pc, build it and install it
 
 The dashboard's keys are listed along its bottom line. The mouse works too.
 )";
@@ -174,7 +176,7 @@ int health() {
 // Prints what can follow these words, one per line, for completions/pc.bash.
 int complete(const std::vector<std::string>& before) {
     if (before.empty()) {
-        for (const char* command : {"ram", "disk", "clean", "repos", "health", "help"}) std::println("{}", command);
+        for (const char* command : {"ram", "disk", "clean", "repos", "health", "update", "help"}) std::println("{}", command);
     } else if (before[0] == "clean") {
         const auto exists = [](const auto& folder) { return access((home() + "/" + folder).c_str(), F_OK) == 0; };
         for (const auto& c : caches())
@@ -196,6 +198,7 @@ int start(const std::vector<std::string>& args) {
     }
     if (what == "disk" && args.size() <= 2) return disk(args.size() == 2 ? args[1] : home());
     if (what == "clean") return args.size() == 1 ? clean_report() : clean({args.begin() + 1, args.end()});
+    if (what == "update" && args.size() == 1) return update(colors());
     const std::map<std::string, int (*)()> simple{{"ram", ram}, {"repos", repos}, {"health", health}};
     if (const auto it = simple.find(what); it != simple.end() && args.size() == 1) return it->second();
     std::print(stderr, "pc: did not understand '{}'\n\n{}", args.back(), USAGE);

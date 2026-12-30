@@ -64,7 +64,8 @@ struct RunResult {
     int code{-1};  // -1: could not start, or took too long
     std::string out;
 };
-RunResult run(const std::vector<std::string>& argv, int timeout_ms = 15000);
+// The output includes error messages only if asked for.
+RunResult run(const std::vector<std::string>& argv, int timeout_ms = 15000, bool with_errors = false);
 // Opens a file or folder in the desktop's own app, without waiting for it.
 void open_in_desktop(const std::string& path);
 
