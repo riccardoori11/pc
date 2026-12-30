@@ -1,0 +1,503 @@
+#include "views.hpp"
+
+#include <sys/statvfs.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <ctime>
+#include <format>
+#include <map>
+
+namespace pc {
+
+namespace {
+
+constexpr std::array PALETTE{color::blue, color::orange, color::green, color::purple, color::cyan,
+                             color::pink, color::yellow, color::teal,  color::red};
+
+double d(std::uint64_t v) { return static_cast<double>(v); }
+Style ink(Rgb c, bool bold = false) { return {.fg = c, .bold = bold}; }
+
+// Each app keeps its colour for as long as pc runs.
+Rgb app_color(const std::string& name) {
+    static std::map<std::string, std::size_t> given;
+    if (name == SYSTEM_APP) return color::dim;
+    return PALETTE[given.try_emplace(name, given.size()).first->second % PALETTE.size()];
+}
+
+Rgb nth_color(std::size_t i) { return PALETTE[i % PALETTE.size()]; }
+
+void highlight(Canvas& c, const List& list, int index, int y) {
+    if (index == list.selected) c.fill({list.rows.x - 1, y, list.rows.w + 2, 1}, color::select);
+}
+
+void scroll_hint(Canvas& c, const Rect& box, const List& list) {
+    if (list.selected < 0 || list.count <= list.rows.h || list.rows.h < 1) return;
+    const int length = std::max(1, list.rows.h * list.rows.h / list.count);
+    const int at = (list.rows.h - length) * list.first / std::max(1, list.count - list.rows.h);
+    for (int i = 0; i < length; ++i) c.put(box.x + box.w - 1, list.rows.y + at + i, U'┃', ink(color::blue));
+}
+
+}  // namespace
+
+void List::place(const Rect& r, int n) {
+    rows = r;
+    rows.h = std::max(0, r.h);
+    count = n;
+    if (selected >= 0) selected = std::clamp(selected, 0, std::max(0, n - 1));
+    first = std::clamp(selected - rows.h / 2, 0, std::max(0, n - rows.h));
+}
+
+void List::move(int by) { selected = std::clamp(selected + by, 0, std::max(0, count - 1)); }
+
+int List::index_at(int x, int y) const {
+    const int i = first + y - rows.y;
+    return rows.has(x, y) && i < count ? i : -1;
+}
+
+// ---------------------------------------------------------------- live
+
+void draw_memory_bar(Canvas& c, int x, int y, int w, const Snapshot& s) {
+    const double total = std::max(1.0, d(s.mem_total));
+    const double used = d(s.mem_used()) / total, cache = d(s.mem_available - std::min(s.mem_available, s.mem_free)) / total;
+    const std::array<std::pair<double, Rgb>, 2> parts{{{used, heat(used)}, {cache, mix(color::blue, color::black, 0.55)}}};
+    c.stacked(x, y, w, parts);
+}
+
+void draw_charts(Canvas& c, const Rect& r, const Snapshot& s) {
+    const int boxes = r.w >= 105 ? 3 : 2;
+    const int wide = r.w / boxes;
+    const Rect cpu{r.x, r.y, wide, r.h}, mem{r.x + wide, r.y, boxes == 2 ? r.w - wide : wide, r.h};
+    std::vector<double> history(s.cpu_history.begin(), s.cpu_history.end());
+
+    c.box(cpu, std::format("Processor {:.0f}%", s.cpu * 100), s.temperature > 0 ? std::format("{:.0f}°C", s.temperature) : "",
+          heat(s.cpu));
+    Rect in = cpu.inner();
+    const int cores = static_cast<int>(s.cores.size());
+    const int core_width = in.w >= cores * 2 + 24 ? cores * 2 : 0;
+    c.area({in.x, in.y, in.w - core_width - (core_width ? 1 : 0), in.h}, history, color::green, color::red);
+    for (int i = 0; i * 2 < core_width; ++i) {
+        const double v[] = {s.cores[static_cast<std::size_t>(i)]};
+        c.area({in.x + in.w - core_width + i * 2 + 1, in.y, 1, in.h}, v, color::teal, color::red);
+    }
+
+    const double total = std::max(1.0, d(s.mem_total)), used = d(s.mem_used());
+    c.box(mem, std::format("Memory {:.0f}%", used / total * 100), std::format("{} free to use", human(d(s.mem_available))),
+          heat(used / total));
+    in = mem.inner();
+    history.assign(s.mem_history.begin(), s.mem_history.end());
+    const int legend = in.h >= 5 ? 2 : in.h >= 3 ? 1 : 0;
+    c.area({in.x, in.y, in.w, in.h - legend}, history, color::blue, color::purple);
+    if (legend) draw_memory_bar(c, in.x, in.y + in.h - legend, in.w, s);
+    if (legend == 2) {
+        const int y = in.y + in.h - 1;
+        int x = in.x + c.text(in.x, y, "■ ", ink(heat(used / total)));
+        x += c.text(x, y, "apps " + human(used), ink(color::dim));
+        x += c.text(x, y, "  ■ ", ink(mix(color::blue, color::black, 0.55)));
+        x += c.text(x, y, "cache", ink(color::dim));
+        const auto swap = "swap " + human(d(s.swap_used));
+        if (x + text_width(swap) + 2 < in.x + in.w) c.text_right(in.x + in.w, y, swap, ink(color::dim));
+    }
+    if (boxes < 3) return;
+
+    const Rect net{r.x + wide * 2, r.y, r.w - wide * 2, r.h};
+    c.box(net, "Network", std::format("↓ {}/s  ↑ {}/s", human(s.down), human(s.up)), color::cyan);
+    in = net.inner();
+    const int upper = (in.h + 1) / 2;
+    auto scaled = [](const std::deque<double>& h) {
+        std::vector<double> v(h.begin(), h.end());
+        if (v.size() > 200) v.erase(v.begin(), v.end() - 200);
+        const double top = std::max(100e3, v.empty() ? 0 : *std::ranges::max_element(v));
+        for (double& x : v) x = std::sqrt(x / top);  // so small traffic stays visible
+        return v;
+    };
+    c.area({in.x, in.y, in.w, upper}, scaled(s.down_history), color::blue, color::cyan);
+    c.area({in.x, in.y + upper, in.w, in.h - upper}, scaled(s.up_history), color::purple, color::pink);
+}
+
+std::vector<LiveRow> live_rows(const Snapshot& s, LiveUi& ui) {
+    std::vector<const App*> apps;
+    for (const auto& a : s.apps)
+        if (contains_nocase(a.name, ui.filter)) apps.push_back(&a);
+    if (ui.by_cpu) std::ranges::stable_sort(apps, std::greater{}, [](const App* a) { return std::lround(a->cpu * 1000); });
+    std::vector<LiveRow> rows;
+    for (const App* a : apps) {
+        rows.push_back({a, nullptr});
+        if (ui.open.contains(a->name))
+            for (const auto& p : a->processes) rows.push_back({a, &p});
+    }
+    // Rows move as numbers change; stay on the same app rather than the same line.
+    if (!ui.selected_key.empty() && ui.list.selected >= 0)
+        for (std::size_t i = 0; i < rows.size(); ++i)
+            if (rows[i].app->name + (rows[i].process ? std::format(":{}", rows[i].process->pid) : "") == ui.selected_key)
+                ui.list.selected = static_cast<int>(i);
+    return rows;
+}
+
+void draw_apps(Canvas& c, const Rect& r, const Snapshot& s, LiveUi& ui) {
+    std::string title = "Apps";
+    if (ui.typing || !ui.filter.empty()) title += " matching \"" + ui.filter + (ui.typing ? "▏" : "") + "\"";
+    c.box(r, title, ui.by_cpu ? "by processor" : "by memory");
+    const Rect in = r.inner();
+    const auto rows = live_rows(s, ui);
+    ui.list.place({in.x, in.y + 1, in.w, in.h - 1}, static_cast<int>(rows.size()));
+
+    const bool swap = in.w >= 58, spark = in.w >= 88, change = in.w >= 74, count = in.w >= 50;
+    int x = in.x + in.w;  // columns are placed from the right
+    auto column = [&x](bool show, int w) { int right = x; if (show) x -= w; return right; };
+    const int count_at = column(count, 7), change_at = column(change, 10), cpu_at = column(true, 6);
+    const int spark_at = column(spark, 13), swap_at = column(swap, 9), ram_at = column(true, 9);
+    const int name_w = std::clamp((x - in.x) / 2, 12, 34), bar_w = x - in.x - name_w - 1;
+
+    const Style head = ink(color::dim);
+    c.text(in.x, in.y, "APP", head);
+    c.text_right(ram_at, in.y, "MEMORY", head);
+    if (swap) c.text_right(swap_at, in.y, "SWAP", head);
+    c.text_right(cpu_at, in.y, "CPU", head);
+    if (change) c.text_right(change_at, in.y, "CHANGE", head);
+    if (count) c.text_right(count_at, in.y, "PROCS", head);
+    if (rows.empty()) c.text(in.x, in.y + 2, "Nothing matches.", head);
+
+    double top = 1, top_cpu = 0.02;
+    for (const auto& a : s.apps) top = std::max(top, d(a.ram + a.swap)), top_cpu = std::max(top_cpu, a.cpu);
+    for (int i = ui.list.first; i < std::min(ui.list.count, ui.list.first + ui.list.rows.h); ++i) {
+        const auto [app, p] = rows[static_cast<std::size_t>(i)];
+        const int y = ui.list.rows.y + i - ui.list.first;
+        highlight(c, ui.list, i, y);
+        const Rgb hue = app_color(app->name);
+        const std::uint64_t ram = p ? p->ram : app->ram, swapped = p ? p->swap : app->swap;
+        const double cpu = p ? p->cpu : app->cpu;
+        if (p) {
+            const bool last = i + 1 == static_cast<int>(rows.size()) || !rows[static_cast<std::size_t>(i + 1)].process;
+            c.text(in.x + 1, y, last ? "└" : "├", ink(color::line));
+            // Firefox names its processes well; most others say more in their command.
+            const std::string& what = p->command.empty() || app->name == "firefox" ? p->name : p->command;
+            c.text(in.x + 3, y, std::format("{} · {} · {}", p->pid, human_age(p->age), what), ink(color::dim),
+                   name_w + std::max(0, bar_w) - 3);
+        } else {
+            c.text(in.x, y, ui.open.contains(app->name) ? "▾" : "▸", ink(hue));
+            c.text(in.x + 2, y, app->name, ink(color::text, true), name_w - 3);
+            if (bar_w >= 4) c.bar(in.x + name_w, y, bar_w, d(ram + swapped) / top, hue, {});
+        }
+        c.text_right(ram_at, y, human(d(ram)), ink(p ? color::dim : color::text));
+        if (swap) c.text_right(swap_at, y, swapped >= 1 << 20 ? human(d(swapped)) : "·", ink(color::dim));
+        if (spark && !p) c.sparkline(spark_at - 12, y, 12, app->cpu_history, top_cpu, hue);
+        c.text_right(cpu_at, y, cpu < 0.0005 ? "·" : std::format("{:.1f}%", cpu * 100),
+                     ink(cpu < 0.0005 ? color::dim : heat(cpu * 3)));
+        if (change && !p) {
+            const double by = static_cast<double>(app->change);
+            const bool moved = std::abs(by) >= 1 << 20;
+            c.text_right(change_at, y, moved ? (by > 0 ? "+" : "-") + human(std::abs(by)) : "·",
+                         ink(!moved ? color::dim : by > 0 ? color::orange : color::green));
+        }
+        if (count && !p) c.text_right(count_at, y, std::to_string(app->processes.size()), ink(color::dim));
+    }
+    scroll_hint(c, r, ui.list);
+}
+
+void draw_app_map(Canvas& c, const Rect& r, const Snapshot& s, const std::string& selected) {
+    std::vector<Tile> tiles;
+    double rest = 0, total = 0;
+    for (const auto& a : s.apps) total += d(a.ram + a.swap);
+    for (const auto& a : s.apps) {
+        const double v = d(a.ram + a.swap);
+        if (v < total * 0.006) rest += v;
+        else tiles.push_back({a.name, human(v), v, app_color(a.name), a.name == selected});
+    }
+    if (rest > 0) tiles.push_back({"everything else", human(rest), rest, color::dim, false});
+    std::ranges::stable_sort(tiles, std::greater{}, &Tile::value);
+    treemap(c, r, tiles);
+}
+
+// ---------------------------------------------------------------- disk
+
+std::vector<DiskItem> disk_items(const Node& folder) {
+    std::vector<DiskItem> items;
+    for (const auto& n : folder.children) items.push_back({n->name + (n->folder ? "/" : ""), n->size, n->files, n.get()});
+    if (folder.small_files)
+        items.push_back({std::format("{} small file{}", folder.small_files, folder.small_files == 1 ? "" : "s"),
+                         folder.small_size, folder.small_files, nullptr});
+    std::ranges::stable_sort(items, std::greater{}, &DiskItem::size);
+    return items;
+}
+
+void draw_disk_usage(Canvas& c, int x, int y, int w) {
+    struct statvfs s{};
+    if (statvfs(home().c_str(), &s) != 0 || !s.f_blocks) return;
+    const double unit = static_cast<double>(s.f_frsize), total = static_cast<double>(s.f_blocks) * unit;
+    const double left = static_cast<double>(s.f_bavail) * unit, used = (total - left) / total;
+    const auto label = std::format("  {} free of {}", human(left), human(total));
+    const int bar = std::max(4, w - text_width(label) - 6);
+    x += c.text(x, y, "Disk  ", ink(color::blue, true));
+    c.bar(x, y, bar, used, heat(used));
+    c.text(x + bar, y, label, ink(color::dim));
+}
+
+void draw_disk_list(Canvas& c, const Rect& r, const Node& folder, List& list) {
+    c.box(r, tilde(path_of(folder)), std::format("{} in {} files", human(d(folder.size)), folder.files));
+    const Rect in = r.inner();
+    const auto items = disk_items(folder);
+    list.place(in, static_cast<int>(items.size()));
+    if (items.empty()) c.text(in.x, in.y, "This folder is empty.", ink(color::dim));
+    const int name_w = std::clamp(in.w * 45 / 100, 12, 44), bar_w = in.w - name_w - 17;
+    for (int i = list.first; i < std::min(list.count, list.first + list.rows.h); ++i) {
+        const auto& item = items[static_cast<std::size_t>(i)];
+        const int y = in.y + i - list.first;
+        highlight(c, list, i, y);
+        const bool folder_row = item.node && item.node->folder;
+        c.text(in.x, y, item.name, ink(folder_row ? color::text : color::dim, folder_row), name_w - 1);
+        const double part = d(item.size) / std::max(1.0, d(folder.size));
+        if (bar_w >= 4) c.bar(in.x + name_w, y, bar_w, d(item.size) / std::max(1.0, d(items[0].size)), nth_color(static_cast<std::size_t>(i)), {});
+        c.text_right(in.x + in.w - 6, y, human(d(item.size)));
+        c.text_right(in.x + in.w, y, part < 0.01 ? "<1%" : std::format("{:.0f}%", part * 100), ink(color::dim));
+    }
+    scroll_hint(c, r, list);
+}
+
+void draw_disk_map(Canvas& c, const Rect& r, const Node& folder, int selected) {
+    const auto items = disk_items(folder);
+    std::vector<Tile> tiles;
+    double rest = 0;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const double v = d(items[i].size);
+        if (v < d(folder.size) * 0.004) rest += v;
+        else tiles.push_back({items[i].name, human(v), v, nth_color(i), static_cast<int>(i) == selected});
+    }
+    if (rest > 0) tiles.push_back({"everything else", human(rest), rest, color::dim, false});
+    std::ranges::stable_sort(tiles, std::greater{}, &Tile::value);
+    treemap(c, r, tiles);
+}
+
+// ---------------------------------------------------------------- clean
+
+void draw_clean_total(Canvas& c, int x, int y, int w, const CleanReport& report) {
+    std::vector<std::pair<double, Rgb>> parts;
+    const double total = std::max(1.0, d(report.total()));
+    for (std::size_t i = 0; i < report.caches.size(); ++i) parts.emplace_back(d(report.caches[i].bytes) / total, nth_color(i));
+    const auto label = std::format("  {} can go", human(d(report.total())));
+    const int bar = std::max(4, w - text_width(label));
+    c.stacked(x, y, bar, parts);
+    c.text(x + bar, y, label, ink(color::green, true));
+}
+
+void draw_caches(Canvas& c, const Rect& r, const CleanReport& report, List& list, const std::set<std::string>* ticked) {
+    c.box(r, "Safe to clear", "comes back by itself when needed", color::green);
+    const Rect in = r.inner();
+    list.place(in, static_cast<int>(report.caches.size()));
+    if (report.caches.empty()) c.text(in.x, in.y, "Nothing worth clearing.", ink(color::dim));
+    const int tick = ticked ? 4 : 0, name_w = 17, note_w = in.w >= 90 ? 50 : in.w >= 70 ? 20 : 0;
+    const int bar_w = in.w - tick - name_w - 10 - note_w;
+    const double top = report.caches.empty() ? 1 : d(report.caches[0].bytes);
+    for (int i = list.first; i < std::min(list.count, list.first + list.rows.h); ++i) {
+        const auto& u = report.caches[static_cast<std::size_t>(i)];
+        const int y = in.y + i - list.first;
+        const Rgb hue = nth_color(static_cast<std::size_t>(i));
+        highlight(c, list, i, y);
+        if (ticked) {
+            const bool on = ticked->contains(u.cache->name);
+            c.text(in.x, y, on ? "[■]" : "[ ]", ink(on ? color::green : color::dim, on));
+        }
+        c.text(in.x + tick, y, u.cache->name, ink(color::text, true));
+        if (bar_w >= 4) c.bar(in.x + tick + name_w, y, bar_w, d(u.bytes) / top, hue, {});
+        c.text_right(in.x + tick + name_w + std::max(0, bar_w) + 9, y, human(d(u.bytes)));
+        if (note_w) c.text(in.x + in.w - note_w + 1, y, u.running ? "open now, close it first" : u.cache->note,
+                           ink(u.running ? color::yellow : color::dim), note_w - 1);
+    }
+    scroll_hint(c, r, list);
+}
+
+void draw_candidates(Canvas& c, const Rect& r, const CleanReport& report, List& list) {
+    c.box(r, "Look first", "pc never deletes these", color::yellow);
+    const Rect in = r.inner();
+    list.place(in, static_cast<int>(report.look.size()));
+    if (report.look.empty()) c.text(in.x, in.y, "No big leftovers found.", ink(color::dim));
+    const int note_w = in.w >= 70 ? 30 : 0;
+    for (int i = list.first; i < std::min(list.count, list.first + list.rows.h); ++i) {
+        const auto& item = report.look[static_cast<std::size_t>(i)];
+        const int y = in.y + i - list.first;
+        highlight(c, list, i, y);
+        c.text_right(in.x + 8, y, human(d(item.bytes)), ink(color::yellow));
+        c.text(in.x + 10, y, tilde(item.path), {}, in.w - 11 - note_w);
+        if (note_w) c.text(in.x + in.w - note_w + 1, y, item.note, ink(color::dim), note_w - 1);
+    }
+    scroll_hint(c, r, list);
+}
+
+// ---------------------------------------------------------------- repos
+
+void draw_activity(Canvas& c, const Rect& r, const RepoReport& report) {
+    c.box(r, "Your commits", std::format("{} in the last year", report.commits), color::green);
+    const Rect in = r.inner();
+    const auto today = day_number(std::time(nullptr));
+    const int weekday = static_cast<int>((today + 3) % 7);  // 0 is Monday
+    const int left = 4, step = (in.w - left) / 53 >= 3 ? 3 : 2, weeks = std::min(53, (in.w - left) / step);
+    int top = 1;
+    for (const auto& [day, n] : report.days) top = std::max(top, n);
+    auto shade = [top](int n) {
+        // Most days have few commits, so spread the low end out.
+        return n ? mix(Rgb{24, 74, 60}, Rgb{120, 250, 150}, std::sqrt(static_cast<double>(n) / top)) : color::track;
+    };
+    int last_month = -1, free_from = 0;
+    for (int w = 0; w < weeks; ++w) {
+        const auto monday = today - weekday - 7 * (weeks - 1 - w);
+        const std::time_t when = monday * 86400;
+        std::tm t{};
+        gmtime_r(&when, &t);
+        const int x = in.x + left + w * step;
+        if (t.tm_mon != last_month && x >= free_from && x + 3 <= in.x + in.w) {
+            static constexpr std::array names{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+            c.text(x, in.y, names[static_cast<std::size_t>(t.tm_mon)], ink(color::dim));
+            free_from = x + 5;
+            last_month = t.tm_mon;
+        }
+        for (int day = 0; day < 7 && monday + day <= today; ++day) {
+            const auto it = report.days.find(monday + day);
+            const Rgb hue = shade(it == report.days.end() ? 0 : it->second);
+            for (int k = 0; k < step - 1; ++k) c.put(x + k, in.y + 1 + day, U'▆', {.fg = hue});
+        }
+    }
+    if (const int at = in.x + left + weeks * step + 4; at + 26 <= in.x + in.w) {
+        const std::array<std::pair<const char*, std::string>, 5> facts{{
+            {"last 7 days", std::to_string(report.this_week)},
+            {"last 30 days", std::to_string(report.this_month)},
+            {"current streak", std::format("{}d", report.streak)},
+            {"longest streak", std::format("{}d", report.longest_streak)},
+            {"busiest day", std::to_string(report.commits ? top : 0)}}};
+        for (int i = 0; i < 5; ++i) {
+            const auto& [name, value] = facts[static_cast<std::size_t>(i)];
+            c.text(at, in.y + 1 + i, name, ink(color::dim));
+            c.text_right(at + 24, in.y + 1 + i, value, ink(color::green, true));
+        }
+    }
+    c.text(in.x, in.y + 1, "Mon", ink(color::dim));
+    c.text(in.x, in.y + 3, "Wed", ink(color::dim));
+    c.text(in.x, in.y + 5, "Fri", ink(color::dim));
+    int x = in.x + left;
+    const int y = in.y + 8;
+    if (y >= r.y + r.h - 1) return;
+    x += c.text(x, y, "less ", ink(color::dim));
+    for (double part : {0.0, 0.05, 0.25, 0.55, 1.0})
+        x += c.text(x, y, "▆ ", ink(shade(part > 0 ? std::max(1, static_cast<int>(part * top)) : 0)));
+    x += c.text(x, y, "more", ink(color::dim));
+}
+
+void draw_repos(Canvas& c, const Rect& r, const std::vector<const Repo*>& repos, List& list) {
+    const auto risky = std::ranges::count_if(repos, [](const Repo* p) { return p->risk > 0; });
+    c.box(r, "Projects", std::format("{} with work only on this computer", risky), color::purple);
+    const Rect in = r.inner();
+    list.place(in, static_cast<int>(repos.size()));
+    if (repos.empty()) c.text(in.x, in.y, "Everything is committed and pushed.", ink(color::green));
+    const int spark = in.w >= 84 ? 26 : 0, when_w = in.w >= 56 ? 11 : 0;
+    const int name_w = std::clamp((in.w - spark - when_w) * 45 / 100, 14, 36);
+    for (int i = list.first; i < std::min(list.count, list.first + list.rows.h); ++i) {
+        const Repo& p = *repos[static_cast<std::size_t>(i)];
+        const int y = in.y + i - list.first;
+        highlight(c, list, i, y);
+        const Rgb hue = p.risk >= 3 ? color::red : p.risk ? color::yellow : color::green;
+        c.text(in.x, y, "●", ink(hue));
+        c.text(in.x + 2, y, tilde(p.path), ink(color::text, true), name_w - 3);
+        int x = in.x + name_w;
+        if (when_w) c.text(x, y, p.last ? ago(p.last) : "no commits", ink(color::dim));
+        x += when_w;
+        if (spark && !p.weeks.empty())
+            c.sparkline(x, y, spark - 2, p.weeks, std::max(1.0, *std::ranges::max_element(p.weeks)), color::green);
+        x += spark;
+        std::string problems;
+        for (const auto& s : p.problems) problems += (problems.empty() ? "" : ", ") + s;
+        c.text(x, y, problems.empty() ? "all backed up" : problems, ink(hue), in.x + in.w - x);
+    }
+    scroll_hint(c, r, list);
+}
+
+void draw_repo_detail(Canvas& c, const Rect& r, const Repo& repo) {
+    c.box(r, tilde(repo.path), repo.branch, color::cyan);
+    const Rect in = r.inner();
+    int y = in.y;
+    const int end = in.y + in.h;
+    auto section = [&](const char* title, const std::vector<std::string>& lines, Rgb hue) {
+        if (lines.empty() || y >= end) return;
+        c.text(in.x, y++, title, ink(hue, true));
+        for (std::size_t i = 0; i < lines.size() && y < end; ++i) {
+            if (y == end - 1 && i + 1 < lines.size()) {
+                c.text(in.x + 2, y++, std::format("and {} more", lines.size() - i), ink(color::dim));
+                break;
+            }
+            c.text(in.x + 2, y++, lines[i], ink(color::text), in.w - 2);
+        }
+        ++y;
+    };
+    section("Commits not pushed", repo.unpushed, color::red);
+    section("Files not committed", repo.changed, color::yellow);
+    if (y == in.y) c.text(in.x, y, repo.problems.empty() ? "Nothing to do here." : repo.problems[0], ink(color::dim), in.w);
+}
+
+// ---------------------------------------------------------------- health
+
+int checks_height(const HealthReport& report) {
+    int n = 2;
+    for (const auto& c : report.checks) n += c.advice.empty() ? 1 : 2;
+    return n;
+}
+
+void draw_checks(Canvas& c, const Rect& r, const HealthReport& report) {
+    c.box(r, "Checks");
+    const Rect in = r.inner();
+    int y = in.y;
+    const int end = in.y + in.h;
+    // Short of space, keep every result and drop the advice.
+    const bool advice = checks_height(report) <= r.h;
+    for (const auto& k : report.checks) {
+        if (y >= end) break;
+        const auto [hue, label] = k.mark == Mark::Ok     ? std::pair{color::green, "  OK  "}
+                                  : k.mark == Mark::Look ? std::pair{color::yellow, " LOOK "}
+                                  : k.mark == Mark::Bad  ? std::pair{color::red, " BAD  "}
+                                                         : std::pair{color::dim, "  ?   "};
+        c.text(in.x, y, label, {.fg = color::black, .bg = hue, .bold = true});
+        c.text(in.x + 8, y, k.name, ink(color::text, true));
+        c.text(in.x + 24, y++, k.text, {}, in.w - 24);
+        if (advice && !k.advice.empty()) c.text(in.x + 24, y++, "→ " + k.advice, ink(color::dim), in.w - 24);
+    }
+}
+
+void draw_crashes(Canvas& c, const Rect& r, const HealthReport& report) {
+    auto chart = [&c](const Rect& b, const char* title, std::span<const int> days, Rgb hue, const std::string& note) {
+        int sum = 0, top = 0;
+        for (int n : days) sum += n, top = std::max(top, n);
+        c.box(b, title, std::format("{} in 30 days", sum), hue);
+        const Rect in = b.inner();
+        c.columns({in.x, in.y, in.w, in.h - 2}, days, hue);
+        c.text(in.x, in.y + in.h - 2, "30 days ago", ink(color::dim));
+        const int end = in.x + std::max(1, in.w / HealthReport::DAYS) * HealthReport::DAYS;
+        c.text_right(std::max(end, in.x + 17), in.y + in.h - 2, "today", ink(color::dim));
+        c.text(in.x, in.y + in.h - 1, note.empty() ? std::format("worst day: {}", top) : note, ink(color::dim), in.w);
+    };
+    std::string names;
+    for (std::size_t i = 0; i < std::min<std::size_t>(report.crashing.size(), 5); ++i)
+        names += std::format("{}{} {}x", i ? ", " : "", report.crashing[i].first, report.crashing[i].second);
+    const int half = r.w / 2;
+    chart({r.x, r.y, half, r.h}, "Installed programs crashing", report.installed, color::red, names);
+    chart({r.x + half, r.y, r.w - half, r.h}, "Your own builds crashing", report.own, color::blue, "");
+}
+
+void draw_battery(Canvas& c, const Rect& r, const Battery& b) {
+    c.box(r, "Battery", b.present ? std::format("{} charge cycles", b.cycles) : "", color::teal);
+    const Rect in = r.inner();
+    if (!b.present) {
+        c.text(in.x, in.y, "No battery.", ink(color::dim));
+        return;
+    }
+    const int bar = in.w - 14;
+    c.text(in.x, in.y, "Charge", ink(color::dim));
+    c.bar(in.x + 8, in.y, bar, b.level, heat(1 - b.level));
+    c.text_right(in.x + in.w, in.y, std::format("{:.0f}%", b.level * 100));
+    c.text(in.x, in.y + 1, "Health", ink(color::dim));
+    c.bar(in.x + 8, in.y + 1, bar, b.health, b.health < 0.6 ? color::red : b.health < 0.75 ? color::yellow : color::teal);
+    c.text_right(in.x + in.w, in.y + 1, std::format("{:.0f}%", b.health * 100));
+    if (in.h < 3) return;
+    std::string status = b.charging ? "charging" : b.full ? "plugged in" : "on battery";
+    if (b.hours_left > 0) status += std::format(", {} {}", human_age(b.hours_left * 3600), b.charging ? "until full" : "left");
+    c.text(in.x, in.y + 2, status + ". Health is how much it can hold compared with new.", ink(color::dim), in.w);
+}
+
+}  // namespace pc
