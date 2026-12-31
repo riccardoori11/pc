@@ -7,8 +7,11 @@ See what this computer is doing, from the terminal. Written in C++23 with no lib
     pc disk [FOLDER]   what is using disk space
     pc clean           which caches can be cleared
     pc clean NAME...   clear them, after asking
+    pc leftovers       apps installed twice, and data that removed apps left behind
+    pc leftovers NAME  move that data to the trash, after asking
     pc repos           git projects with work only on this computer
     pc health          updates, crashes, services, battery
+    pc tmux            memory, processor and battery, for tmux's status bar
     pc update          get the newest pc, build it and install it
 
 In the dashboard, `1` to `5` or `Tab` switch pages, the bottom line lists the keys, and the mouse works.
@@ -27,12 +30,26 @@ replaces the installed `pc`. It never overwrites changes of your own in that fol
 
 Add `-DENABLE_SANITIZERS=ON` for a build that catches memory errors.
 
+## In tmux's status bar
+
+Add this to `tmux.conf`. It turns red when memory is nearly full, when programs have been
+waiting for the processor for a minute, or when the battery is almost empty.
+
+    if -F "#{m:*bin/pc tmux*,#{status-right}}" "" {
+      set -g status-interval 5
+      set -g status-right-length 120
+      set -ag status-right " #(~/.local/bin/pc tmux)"
+    }
+
 ## What it can change
 
 - `x` in the Live page asks an app to close (SIGTERM), after you confirm. It refuses anything
   outside systemd's app and background groups, and whatever `pc` itself runs in.
 - Clean deletes only the folders listed in `caches()` in `src/disk.cpp`, after you confirm. It
   refuses if the app is open or if the folder is a link. Add an entry there to teach it a new cache.
+- Leftovers moves folders to the trash, after you confirm. It refuses if a program is using them
+  or if a link is involved. It knows system apps by the list `known_apps()` in `src/leftovers.cpp`.
+- Update replaces the installed `pc`.
 
 Everything else only reads.
 
@@ -44,6 +61,8 @@ Everything else only reads.
 | `src/terminal.cpp` | Full-screen mode, keys, mouse |
 | `src/system.cpp` | Processor, memory, network, battery, apps |
 | `src/disk.cpp` | Folder scanner and cache cleaner |
+| `src/leftovers.cpp` | Duplicate apps and what removed ones left |
+| `src/tmux.cpp` | The line for tmux |
 | `src/repos.cpp`, `src/health.cpp` | Git projects, health checks |
 | `src/update.cpp` | `pc update` |
 | `src/views.cpp` | What each page looks like |

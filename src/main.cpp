@@ -13,7 +13,9 @@
 #include <thread>
 
 #include "dashboard.hpp"
+#include "leftovers.hpp"
 #include "terminal.hpp"
+#include "tmux.hpp"
 #include "update.hpp"
 #include "views.hpp"
 
@@ -27,8 +29,11 @@ pc ram             what is using memory
 pc disk [FOLDER]   what is using disk space (your home folder if none is given)
 pc clean           which caches can be cleared
 pc clean NAME...   clear them, after asking
+pc leftovers       apps installed twice, and data that removed apps left behind
+pc leftovers NAME  move that data to the trash, after asking
 pc repos           git projects with work only on this computer
 pc health          updates, crashes, services, battery
+pc tmux            memory, processor and battery, for tmux's status bar
 pc update          get the newest pc, build it and install it
 
 The dashboard's keys are listed along its bottom line. The mouse works too.
@@ -150,6 +155,62 @@ int clean(const std::vector<std::string>& names) {
     return code;
 }
 
+int leftovers_report() {
+    const auto report = find_leftovers();
+    const int twins = twins_height(report), left = std::max(1, static_cast<int>(report.left.size())) + 2;
+    print_report(twins + left, [&](Canvas& c, int w) {
+        draw_twins(c, {0, 0, w, twins}, report);
+        draw_leftovers(c, {0, twins, w, left}, report);
+    });
+    if (!report.problem.empty()) std::println("{}", report.problem);
+    if (!report.left.empty()) std::println("Move one to the trash with: pc leftovers {}", report.left[0].name);
+    return 0;
+}
+
+int leftovers(const std::vector<std::string>& names) {
+    const auto report = find_leftovers();
+    std::vector<const Leftover*> chosen;
+    for (const auto& name : names) {
+        const auto it = std::ranges::find(report.left, name, &Leftover::name);
+        if (it == report.left.end()) {
+            std::println(stderr, "pc leftovers: nothing left behind by '{}'. See the list with: pc leftovers", name);
+            return 2;
+        }
+        chosen.push_back(&*it);
+    }
+    int code = 0;
+    for (const Leftover* l : chosen) {
+        std::println("{}: used {}. It can hold logins, bookmarks and saved files.", l->name, ago(l->used));
+        for (const auto& f : l->folders) std::println("  {}", tilde(f));
+        std::print("Move {} to the trash? Type yes: ", human(static_cast<double>(l->bytes)));
+        std::fflush(stdout);
+        std::string answer;
+        if (!std::getline(std::cin, answer) || answer != "yes") {
+            std::println("{}Kept.", std::cin ? "" : "\n");
+            continue;
+        }
+        if (const auto why = move_to_trash(*l); !why.empty()) {
+            std::println("Not finished: {}.", why);
+            code = 1;
+        } else {
+            std::println("Moved to the trash. Empty the trash to get the space back.");
+        }
+    }
+    return code;
+}
+
+int tmux() {
+    Sampler sampler;
+    Snapshot s;
+    sampler.read_system(s);
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));  // processor use needs two looks
+    sampler.read_system(s);
+    double load = 0;
+    getloadavg(&load, 1);
+    std::println("{}", tmux_line(s, load));
+    return 0;
+}
+
 int repos() {
     const auto report = read_repos();
     std::vector<const Repo*> risky;
@@ -176,11 +237,14 @@ int health() {
 // Prints what can follow these words, one per line, for completions/pc.bash.
 int complete(const std::vector<std::string>& before) {
     if (before.empty()) {
-        for (const char* command : {"ram", "disk", "clean", "repos", "health", "update", "help"}) std::println("{}", command);
+        for (const char* command : {"ram", "disk", "clean", "leftovers", "repos", "health", "tmux", "update", "help"}) std::println("{}", command);
     } else if (before[0] == "clean") {
         const auto exists = [](const auto& folder) { return access((home() + "/" + folder).c_str(), F_OK) == 0; };
         for (const auto& c : caches())
             if (!std::ranges::contains(before, c.name) && std::ranges::any_of(c.folders, exists)) std::println("{}", c.name);
+    } else if (before[0] == "leftovers") {
+        for (const auto& l : find_leftovers().left)
+            if (!std::ranges::contains(before, l.name)) std::println("{}", l.name);
     }
     return 0;
 }
@@ -198,8 +262,9 @@ int start(const std::vector<std::string>& args) {
     }
     if (what == "disk" && args.size() <= 2) return disk(args.size() == 2 ? args[1] : home());
     if (what == "clean") return args.size() == 1 ? clean_report() : clean({args.begin() + 1, args.end()});
+    if (what == "leftovers") return args.size() == 1 ? leftovers_report() : leftovers({args.begin() + 1, args.end()});
     if (what == "update" && args.size() == 1) return update(colors());
-    const std::map<std::string, int (*)()> simple{{"ram", ram}, {"repos", repos}, {"health", health}};
+    const std::map<std::string, int (*)()> simple{{"ram", ram}, {"tmux", tmux}, {"repos", repos}, {"health", health}};
     if (const auto it = simple.find(what); it != simple.end() && args.size() == 1) return it->second();
     std::print(stderr, "pc: did not understand '{}'\n\n{}", args.back(), USAGE);
     return 2;

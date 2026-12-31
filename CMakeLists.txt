@@ -14,7 +14,7 @@ find_package(Threads REQUIRED)
 
 add_executable(pc
     src/main.cpp src/dashboard.cpp src/views.cpp src/canvas.cpp src/terminal.cpp
-    src/system.cpp src/disk.cpp src/repos.cpp src/health.cpp src/update.cpp src/base.cpp)
+    src/system.cpp src/disk.cpp src/leftovers.cpp src/repos.cpp src/health.cpp src/tmux.cpp src/update.cpp src/base.cpp)
 target_compile_options(pc PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
 target_link_libraries(pc PRIVATE Threads::Threads)
 target_compile_definitions(pc PRIVATE PC_SOURCE_DIR="${CMAKE_SOURCE_DIR}")  # for pc update

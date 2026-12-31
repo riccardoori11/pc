@@ -8,6 +8,7 @@
 #include "canvas.hpp"
 #include "disk.hpp"
 #include "health.hpp"
+#include "leftovers.hpp"
 #include "repos.hpp"
 #include "system.hpp"
 
@@ -55,6 +56,10 @@ void draw_disk_map(Canvas& c, const Rect& r, const Node& folder, int selected = 
 void draw_clean_total(Canvas& c, int x, int y, int w, const CleanReport& report);
 void draw_caches(Canvas& c, const Rect& r, const CleanReport& report, List& list, const std::set<std::string>* ticked);
 void draw_candidates(Canvas& c, const Rect& r, const CleanReport& report, List& list);
+
+int twins_height(const LeftoverReport& report);
+void draw_twins(Canvas& c, const Rect& r, const LeftoverReport& report);
+void draw_leftovers(Canvas& c, const Rect& r, const LeftoverReport& report);
 
 void draw_activity(Canvas& c, const Rect& r, const RepoReport& report);  // wants 11 rows
 void draw_repos(Canvas& c, const Rect& r, const std::vector<const Repo*>& repos, List& list);

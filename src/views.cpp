@@ -324,6 +324,52 @@ void draw_candidates(Canvas& c, const Rect& r, const CleanReport& report, List& 
     scroll_hint(c, r, list);
 }
 
+// ---------------------------------------------------------------- leftovers
+
+int twins_height(const LeftoverReport& report) {
+    std::size_t rows = 0;
+    for (const auto& twin : report.twice) rows += 1 + twin.copies.size();
+    return static_cast<int>(std::max<std::size_t>(rows, 1)) + 2;
+}
+
+void draw_twins(Canvas& c, const Rect& r, const LeftoverReport& report) {
+    c.box(r, "Installed twice", report.twice.empty() ? "" : "keep the one you use", report.twice.empty() ? color::green : color::orange);
+    const Rect in = r.inner();
+    if (report.twice.empty()) c.text(in.x, in.y, "Nothing is installed twice.", ink(color::dim));
+    int y = in.y;
+    for (const auto& twin : report.twice) {
+        c.text(in.x, y++, twin.name, ink(color::text, true), in.w);
+        for (const auto& copy : twin.copies) {
+            c.text(in.x + 2, y, copy.source, ink(color::blue));
+            c.text_right(in.x + 19, y, copy.bytes ? human(d(copy.bytes)) : "");
+            c.text(in.x + 21, y, copy.open ? "open now" : copy.never_opened ? "never opened" : copy.used ? "used " + ago(copy.used) : "", ink(copy.open ? color::green : color::dim), 20);
+            c.text(in.x + 42, y, copy.remove, ink(color::dim), in.w - 42);
+            ++y;
+        }
+    }
+}
+
+void draw_leftovers(Canvas& c, const Rect& r, const LeftoverReport& report) {
+    c.box(r, "Left behind by removed apps", report.left.empty() ? "" : human(d(report.total())) + " in total",
+          report.left.empty() ? color::green : color::yellow);
+    const Rect in = r.inner();
+    if (report.left.empty()) c.text(in.x, in.y, "Nothing left behind.", ink(color::dim));
+    int name_w = 0;
+    for (const auto& l : report.left) name_w = std::max(name_w, text_width(l.name) + 2);
+    name_w = std::min(name_w, in.w / 2);
+    const int bar_w = in.w - name_w - 10 - 30;
+    for (std::size_t i = 0; i < report.left.size(); ++i) {
+        const auto& l = report.left[i];
+        const int y = in.y + static_cast<int>(i);
+        c.text(in.x, y, l.name, ink(color::text, true), name_w - 1);
+        if (bar_w >= 4) c.bar(in.x + name_w, y, bar_w, d(l.bytes) / d(report.left[0].bytes), nth_color(i), {});
+        const int x = in.x + name_w + std::max(0, bar_w) + 9;
+        c.text_right(x, y, human(d(l.bytes)));
+        c.text(x + 2, y, l.source, ink(color::blue));
+        c.text(x + 11, y, "used " + ago(l.used), ink(color::dim), in.x + in.w - x - 11);
+    }
+}
+
 // ---------------------------------------------------------------- repos
 
 void draw_activity(Canvas& c, const Rect& r, const RepoReport& report) {
