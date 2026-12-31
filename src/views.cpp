@@ -65,30 +65,32 @@ void draw_memory_bar(Canvas& c, int x, int y, int w, const Snapshot& s) {
     c.stacked(x, y, w, parts);
 }
 
-void draw_charts(Canvas& c, const Rect& r, const Snapshot& s) {
-    const int boxes = r.w >= 105 ? 3 : 2;
-    const int wide = r.w / boxes;
-    const Rect cpu{r.x, r.y, wide, r.h}, mem{r.x + wide, r.y, boxes == 2 ? r.w - wide : wide, r.h};
-    std::vector<double> history(s.cpu_history.begin(), s.cpu_history.end());
+namespace {
 
-    c.box(cpu, std::format("Processor {:.0f}%", s.cpu * 100), s.temperature > 0 ? std::format("{:.0f}°C", s.temperature) : "",
-          heat(s.cpu));
-    Rect in = cpu.inner();
+std::vector<double> list_of(const std::deque<double>& h) { return {h.begin(), h.end()}; }
+
+void draw_processor(Canvas& c, const Rect& r, const Snapshot& s) {
+    std::string right;
+    if (s.clock > 0) right = std::format("{:.1f} GHz", s.clock / 1e9);
+    if (s.temperature > 0) right += std::format("{}{:.0f}°C", right.empty() ? "" : "  ", s.temperature);
+    c.box(r, std::format("Processor {:.0f}%", s.cpu * 100), right, heat(s.cpu));
+    const Rect in = r.inner();
     const int cores = static_cast<int>(s.cores.size());
     const int core_width = in.w >= cores * 2 + 24 ? cores * 2 : 0;
-    c.area({in.x, in.y, in.w - core_width - (core_width ? 1 : 0), in.h}, history, color::green, color::red);
+    c.area({in.x, in.y, in.w - core_width - (core_width ? 1 : 0), in.h}, list_of(s.cpu_history), color::green, color::red);
     for (int i = 0; i * 2 < core_width; ++i) {
         const double v[] = {s.cores[static_cast<std::size_t>(i)]};
         c.area({in.x + in.w - core_width + i * 2 + 1, in.y, 1, in.h}, v, color::teal, color::red);
     }
+}
 
+void draw_memory(Canvas& c, const Rect& r, const Snapshot& s) {
     const double total = std::max(1.0, d(s.mem_total)), used = d(s.mem_used());
-    c.box(mem, std::format("Memory {:.0f}%", used / total * 100), std::format("{} free to use", human(d(s.mem_available))),
+    c.box(r, std::format("Memory {:.0f}%", used / total * 100), std::format("{} free to use", human(d(s.mem_available))),
           heat(used / total));
-    in = mem.inner();
-    history.assign(s.mem_history.begin(), s.mem_history.end());
+    const Rect in = r.inner();
     const int legend = in.h >= 5 ? 2 : in.h >= 3 ? 1 : 0;
-    c.area({in.x, in.y, in.w, in.h - legend}, history, color::blue, color::purple);
+    c.area({in.x, in.y, in.w, in.h - legend}, list_of(s.mem_history), color::blue, color::purple);
     if (legend) draw_memory_bar(c, in.x, in.y + in.h - legend, in.w, s);
     if (legend == 2) {
         const int y = in.y + in.h - 1;
@@ -99,28 +101,96 @@ void draw_charts(Canvas& c, const Rect& r, const Snapshot& s) {
         const auto swap = "swap " + human(d(s.swap_used));
         if (x + text_width(swap) + 2 < in.x + in.w) c.text_right(in.x + in.w, y, swap, ink(color::dim));
     }
-    if (boxes < 3) return;
+}
 
-    const Rect net{r.x + wide * 2, r.y, r.w - wide * 2, r.h};
-    c.box(net, "Network", std::format("↓ {}/s  ↑ {}/s", human(s.down), human(s.up)), color::cyan);
-    in = net.inner();
+// Speeds in and out, one chart above the other.
+void draw_flow(Canvas& c, const Rect& in, const std::deque<double>& above, const std::deque<double>& below) {
     const int upper = (in.h + 1) / 2;
     auto scaled = [](const std::deque<double>& h) {
-        std::vector<double> v(h.begin(), h.end());
+        auto v = list_of(h);
         if (v.size() > 200) v.erase(v.begin(), v.end() - 200);
         const double top = std::max(100e3, v.empty() ? 0 : *std::ranges::max_element(v));
         for (double& x : v) x = std::sqrt(x / top);  // so small traffic stays visible
         return v;
     };
-    c.area({in.x, in.y, in.w, upper}, scaled(s.down_history), color::blue, color::cyan);
-    c.area({in.x, in.y + upper, in.w, in.h - upper}, scaled(s.up_history), color::purple, color::pink);
+    c.area({in.x, in.y, in.w, upper}, scaled(above), color::blue, color::cyan);
+    c.area({in.x, in.y + upper, in.w, in.h - upper}, scaled(below), color::purple, color::pink);
+}
+
+std::string graphics_title(const Snapshot& s) { return std::format("Graphics {:.0f}%", s.gpu * 100); }
+std::string disk_title(const Snapshot& s) { return std::format("Disk {:.0f}%", s.disk_busy * 100); }
+std::string disk_speed(const Snapshot& s) { return std::format("read {}/s  write {}/s", human(s.disk_read), human(s.disk_written)); }
+std::string network_speed(const Snapshot& s) { return std::format("↓ {}/s  ↑ {}/s", human(s.down), human(s.up)); }
+
+}  // namespace
+
+void draw_charts(Canvas& c, const Rect& r, const Snapshot& s) {
+    const bool gpu = s.gpu >= 0;
+    if (r.w >= 165) {  // room for everything
+        const int graphics = gpu ? r.w * 13 / 100 : 0, wide = (r.w - graphics) / 4;
+        int x = r.x;
+        auto next = [&](int w) { x += w; return Rect{x - w, r.y, w, r.h}; };
+        draw_processor(c, next(wide), s);
+        draw_memory(c, next(wide), s);
+        if (gpu) {
+            const Rect box = next(graphics);
+            c.box(box, graphics_title(s), "", heat(s.gpu));
+            c.area(box.inner(), list_of(s.gpu_history), color::teal, color::orange);
+        }
+        const Rect disk = next(wide), net = next(r.x + r.w - x);
+        c.box(disk, disk_title(s), disk_speed(s), heat(s.disk_busy));
+        draw_flow(c, disk.inner(), s.read_history, s.write_history);
+        c.box(net, "Network", network_speed(s), color::cyan);
+        draw_flow(c, net.inner(), s.down_history, s.up_history);
+        return;
+    }
+    // Otherwise the rest goes on one line below the charts.
+    const int boxes = r.w >= 105 ? 3 : 2, wide = r.w / boxes, h = r.h - 1;
+    draw_processor(c, {r.x, r.y, wide, h}, s);
+    draw_memory(c, {r.x + wide, r.y, boxes == 2 ? r.w - wide : wide, h}, s);
+    if (boxes == 3) {
+        const Rect net{r.x + wide * 2, r.y, r.w - wide * 2, h};
+        c.box(net, "Network", network_speed(s), color::cyan);
+        draw_flow(c, net.inner(), s.down_history, s.up_history);
+    }
+    int x = r.x + 2;
+    auto say = [&](const std::string& title, const std::string& detail, Rgb hue) {
+        if (x + text_width(title) > r.x + r.w - 1) return;
+        x += c.text(x, r.y + h, title, ink(hue, true)) + 2;
+        if (x + text_width(detail) <= r.x + r.w - 1 && !detail.empty()) x += c.text(x, r.y + h, detail, ink(color::dim)) + 2;
+        x += 1;
+    };
+    if (gpu) say(graphics_title(s), "", heat(s.gpu));
+    say(disk_title(s), disk_speed(s), heat(s.disk_busy));
+    if (boxes < 3 && x + text_width("Network  " + network_speed(s)) < r.x + r.w) say("Network", network_speed(s), color::cyan);
+}
+
+Sort next_sort(Sort now, const Snapshot& s) {
+    switch (now) {
+        case Sort::memory: return Sort::cpu;
+        case Sort::cpu: return s.gpu >= 0 ? Sort::graphics : Sort::disk;
+        case Sort::graphics: return Sort::disk;
+        default: return Sort::memory;
+    }
+}
+
+const char* sort_name(Sort sort) {
+    switch (sort) {
+        case Sort::cpu: return "by processor";
+        case Sort::graphics: return "by graphics";
+        case Sort::disk: return "by disk activity";
+        default: return "by memory";
+    }
 }
 
 std::vector<LiveRow> live_rows(const Snapshot& s, LiveUi& ui) {
     std::vector<const App*> apps;
     for (const auto& a : s.apps)
         if (contains_nocase(a.name, ui.filter)) apps.push_back(&a);
-    if (ui.by_cpu) std::ranges::stable_sort(apps, std::greater{}, [](const App* a) { return std::lround(a->cpu * 1000); });
+    if (ui.sort != Sort::memory)  // rounded, so that apps doing nothing stay in order of memory
+        std::ranges::stable_sort(apps, std::greater{}, [&ui](const App* a) {
+            return std::lround(ui.sort == Sort::cpu ? a->cpu * 1000 : ui.sort == Sort::graphics ? a->gpu * 1000 : a->disk / 1000);
+        });
     std::vector<LiveRow> rows;
     for (const App* a : apps) {
         rows.push_back({a, nullptr});
@@ -138,15 +208,17 @@ std::vector<LiveRow> live_rows(const Snapshot& s, LiveUi& ui) {
 void draw_apps(Canvas& c, const Rect& r, const Snapshot& s, LiveUi& ui) {
     std::string title = "Apps";
     if (ui.typing || !ui.filter.empty()) title += " matching \"" + ui.filter + (ui.typing ? "▏" : "") + "\"";
-    c.box(r, title, ui.by_cpu ? "by processor" : "by memory");
+    c.box(r, title, sort_name(ui.sort));
     const Rect in = r.inner();
     const auto rows = live_rows(s, ui);
     ui.list.place({in.x, in.y + 1, in.w, in.h - 1}, static_cast<int>(rows.size()));
 
     const bool swap = in.w >= 58, spark = in.w >= 88, change = in.w >= 74, count = in.w >= 50;
+    const bool gpu = s.gpu >= 0 && (in.w >= 96 || ui.sort == Sort::graphics), disk = in.w >= 106 || ui.sort == Sort::disk;
     int x = in.x + in.w;  // columns are placed from the right
     auto column = [&x](bool show, int w) { int right = x; if (show) x -= w; return right; };
-    const int count_at = column(count, 7), change_at = column(change, 10), cpu_at = column(true, 6);
+    const int count_at = column(count, 7), change_at = column(change, 10);
+    const int disk_at = column(disk, 10), gpu_at = column(gpu, 7), cpu_at = column(true, 6);
     const int spark_at = column(spark, 13), swap_at = column(swap, 9), ram_at = column(true, 9);
     const int name_w = std::clamp((x - in.x) / 2, 12, 34), bar_w = x - in.x - name_w - 1;
 
@@ -155,6 +227,8 @@ void draw_apps(Canvas& c, const Rect& r, const Snapshot& s, LiveUi& ui) {
     c.text_right(ram_at, in.y, "MEMORY", head);
     if (swap) c.text_right(swap_at, in.y, "SWAP", head);
     c.text_right(cpu_at, in.y, "CPU", head);
+    if (gpu) c.text_right(gpu_at, in.y, "GPU", head);
+    if (disk) c.text_right(disk_at, in.y, "DISK/s", head);
     if (change) c.text_right(change_at, in.y, "CHANGE", head);
     if (count) c.text_right(count_at, in.y, "PROCS", head);
     if (rows.empty()) c.text(in.x, in.y + 2, "Nothing matches.", head);
@@ -185,6 +259,14 @@ void draw_apps(Canvas& c, const Rect& r, const Snapshot& s, LiveUi& ui) {
         if (spark && !p) c.sparkline(spark_at - 12, y, 12, app->cpu_history, top_cpu, hue);
         c.text_right(cpu_at, y, cpu < 0.0005 ? "·" : std::format("{:.1f}%", cpu * 100),
                      ink(cpu < 0.0005 ? color::dim : heat(cpu * 3)));
+        const bool secret = app->name == SYSTEM_APP;  // not readable, which is not the same as nothing
+        const double graphics = p ? p->gpu : app->gpu, flow = p ? p->disk : app->disk;
+        if (gpu)
+            c.text_right(gpu_at, y, secret ? "?" : graphics < 0.0005 ? "·" : std::format("{:.1f}%", graphics * 100),
+                         ink(secret || graphics < 0.0005 ? color::dim : heat(graphics)));
+        if (disk)
+            c.text_right(disk_at, y, secret ? "?" : flow < 1000 ? "·" : human(flow),
+                         ink(secret || flow < 1000 ? color::dim : heat(flow / 100e6)));
         if (change && !p) {
             const double by = static_cast<double>(app->change);
             const bool moved = std::abs(by) >= 1 << 20;
@@ -542,6 +624,7 @@ void draw_battery(Canvas& c, const Rect& r, const Battery& b) {
     c.text_right(in.x + in.w, in.y + 1, std::format("{:.0f}%", b.health * 100));
     if (in.h < 3) return;
     std::string status = b.charging ? "charging" : b.full ? "plugged in" : "on battery";
+    if (b.watts >= 0.5) status += std::format(" {} {:.0f} W", b.charging ? "at" : "using", b.watts);
     if (b.hours_left > 0) status += std::format(", {} {}", human_age(b.hours_left * 3600), b.charging ? "until full" : "left");
     c.text(in.x, in.y + 2, status + ". Health is how much it can hold compared with new.", ink(color::dim), in.w);
 }

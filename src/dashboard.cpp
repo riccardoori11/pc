@@ -54,6 +54,8 @@ struct Question {
     std::vector<std::string> lines;
     std::string yes;
     std::function<void()> action;
+    std::string force{};  // a harsher answer, if there is one
+    std::function<void()> force_action{};
 };
 
 class Dashboard {
@@ -165,9 +167,16 @@ private:
         std::tm t{};
         localtime_r(&now, &t);
         std::string right = std::format("{:02}:{:02} ", t.tm_hour, t.tm_min);
+        // Most useful first, as long as there is room.
+        auto add = [&](const std::string& what) {
+            if (!what.empty() && x + text_width(what) + 3 + text_width(right) < c.width()) right = what + "   " + right;
+        };
         if (s) {
-            if (s->battery.present) right = std::format("battery {:.0f}%   ", s->battery.level * 100) + right;
-            if (x + 40 < c.width()) right = "up " + human_age(s->uptime) + "   " + right;
+            const Battery& b = s->battery;
+            if (b.present) add(std::format("battery {:.0f}%", b.level * 100));
+            if (b.present && b.watts >= 0.5) add(std::format("{} {:.0f} W", b.charging ? "charging at" : "using", b.watts));
+            if (s->fan >= 0) add(s->fan > 0 ? std::format("fan {:.0f} rpm", s->fan) : "fan off");
+            add("up " + human_age(s->uptime));
         }
         if (x + text_width(right) < c.width()) c.text_right(c.width(), 0, right, {.fg = color::dim});
     }
@@ -185,7 +194,7 @@ private:
         using Hint = std::pair<const char*, const char*>;
         std::vector<Hint> hints;
         if (live_ui_.typing) hints = {{"type", "to filter"}, {"Enter", "keep"}, {"Esc", "clear"}};
-        else if (tab_ == LIVE) hints = {{"↑↓", "move"}, {"Enter", "processes"}, {"s", live_ui_.by_cpu ? "by memory" : "by CPU"}, {"m", live_ui_.map ? "list" : "map"}, {"/", "filter"}, {"x", "quit app"}};
+        else if (tab_ == LIVE) hints = {{"↑↓", "move"}, {"Enter", "processes"}, {"s", live_.get() ? sort_name(next_sort(live_ui_.sort, *live_.get())) : "sort"}, {"m", live_ui_.map ? "list" : "map"}, {"/", "filter"}, {"x", "quit app"}};
         else if (tab_ == DISK) hints = {{"↑↓", "move"}, {"Enter", "go in"}, {"←", "go back"}, {"o", "open folder"}, {"r", "rescan"}};
         else if (tab_ == CLEAN) hints = {{"↑↓", "move"}, {"Space", "tick"}, {"a", "tick all"}, {"d", "delete ticked"}, {"o", "open folder"}, {"r", "rescan"}};
         else if (tab_ == REPOS) hints = {{"↑↓", "move"}, {"a", all_repos_ ? "only unsaved" : "show all"}, {"o", "open folder"}, {"r", "refresh"}};
@@ -214,7 +223,7 @@ private:
     }
 
     void draw_live(Canvas& c, const Rect& r, const Snapshot& s) {
-        const int charts = std::clamp(r.h / 3, 5, 12);
+        const int charts = std::clamp(r.h / 3, 6, 12);
         draw_charts(c, {r.x, r.y, r.w, charts}, s);
         const Rect rest{r.x, r.y + charts, r.w, r.h - charts};
         const auto rows = live_rows(s, live_ui_);
@@ -309,6 +318,10 @@ private:
         const int y = in.y + in.h - 1;
         x += c.text(x, y, " y ", {.fg = color::black, .bg = color::red, .bold = true}) + 1;
         x += c.text(x, y, question_->yes, {.fg = color::text}) + 3;
+        if (!question_->force.empty()) {
+            x += c.text(x, y, " f ", {.fg = color::black, .bg = color::orange, .bold = true}) + 1;
+            x += c.text(x, y, question_->force, {.fg = color::text}) + 3;
+        }
         x += c.text(x, y, " n ", {.fg = color::black, .bg = color::dim, .bold = true}) + 1;
         c.text(x, y, "cancel", {.fg = color::text});
     }
@@ -329,6 +342,10 @@ private:
         if (question_) {
             if (k == 'y' || k == 'Y') {
                 const auto action = std::move(question_->action);
+                question_.reset();
+                action();
+            } else if ((k == 'f' || k == 'F') && question_->force_action) {
+                const auto action = std::move(question_->force_action);
                 question_.reset();
                 action();
             } else if (k == 'n' || k == 'N' || k == 'q' || e.key == Key::Esc) {
@@ -382,7 +399,7 @@ private:
         if (step) list.move(step);
         if (e.key == Key::Click)
             if (const int i = list.index_at(e.x, e.y); i >= 0 && !live_ui_.map) open = i == list.selected, list.selected = i;
-        if (k == 's') live_ui_.by_cpu = !live_ui_.by_cpu;
+        if (k == 's') live_ui_.sort = next_sort(live_ui_.sort, *s);
         if (k == 'm') live_ui_.map = !live_ui_.map;
         if (k == '/') live_ui_.typing = true, live_ui_.map = false, live_ui_.filter.clear();
         if (e.key == Key::Esc) live_ui_.filter.clear();
@@ -410,10 +427,14 @@ private:
             lines = {std::format("{} process{}, using {}.", app.processes.size(), app.processes.size() == 1 ? "" : "es",
                                  human(static_cast<double>(app.ram)))};
         }
-        lines.push_back("It is asked to close normally, but unsaved work may be lost.");
+        lines.push_back("Quitting asks it to close normally, but unsaved work may be lost.");
+        lines.push_back("Forcing is for when it is frozen: it stops at once and saves nothing.");
         question_ = Question{std::format("Quit {}?", app.name), lines, "quit it", [this, targets, name = app.name] {
             const int n = ask_to_quit(targets);
             notice(n ? std::format("Asked {} to close.", name) : std::format("{} could not be closed.", name));
+        }, "force it", [this, all = row.process ? std::vector{*row.process} : app.processes, name = app.name] {
+            const int left = force_quit(all);
+            notice(left ? std::format("{} of {} processes of {} did not stop.", left, all.size(), name) : std::format("Stopped {}.", name));
         }};
     }
 

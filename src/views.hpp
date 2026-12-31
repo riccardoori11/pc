@@ -27,18 +27,23 @@ struct List {
     int index_at(int x, int y) const;  // -1 when the click missed
 };
 
+enum class Sort { memory, cpu, graphics, disk };
+Sort next_sort(Sort now, const Snapshot& s);
+const char* sort_name(Sort sort);
+
 struct LiveUi {
     List list;
     std::set<std::string> open;  // apps showing their processes
     std::string filter, selected_key;
-    bool by_cpu = false, typing = false, map = false;
+    Sort sort = Sort::memory;
+    bool typing = false, map = false;
 };
 struct LiveRow {
     const App* app{};
     const Process* process{};  // null for the app itself
 };
 std::vector<LiveRow> live_rows(const Snapshot& s, LiveUi& ui);
-void draw_charts(Canvas& c, const Rect& r, const Snapshot& s);
+void draw_charts(Canvas& c, const Rect& r, const Snapshot& s);  // wants at least 6 rows
 void draw_memory_bar(Canvas& c, int x, int y, int w, const Snapshot& s);
 void draw_apps(Canvas& c, const Rect& r, const Snapshot& s, LiveUi& ui);
 void draw_app_map(Canvas& c, const Rect& r, const Snapshot& s, const std::string& selected = {});

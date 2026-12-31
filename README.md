@@ -16,6 +16,14 @@ See what this computer is doing, from the terminal. Written in C++23 with no lib
 
 In the dashboard, `1` to `5` or `Tab` switch pages, the bottom line lists the keys, and the mouse works.
 
+The Live page shows the processor, memory, graphics chip, disk and network, and what each app
+takes of them; `s` changes the order. The top line has the fan, the power the laptop is using and
+the battery. Some things are not readable without admin rights, so:
+
+- "system services" shows `?` for graphics and disk. That includes the desktop itself (KWin).
+- Graphics work on Intel (i915) and AMD (not tested yet). With other drivers that part is left out.
+- On Intel, the graphics percentage is how much of the time the chip was awake.
+
 ## Build and install
 
     cmake -S . -B build -G Ninja
@@ -44,8 +52,9 @@ almost empty.
 
 ## What it can change
 
-- `x` in the Live page asks an app to close (SIGTERM), after you confirm. It refuses anything
-  outside systemd's app and background groups, and whatever `pc` itself runs in.
+- `x` in the Live page asks an app to close (SIGTERM), after you confirm with `y`. For a frozen
+  app, `f` stops it at once instead (SIGKILL), and nothing is saved. Both refuse anything outside
+  systemd's app and background groups, and whatever `pc` itself runs in.
 - Clean deletes only the folders listed in `caches()` in `src/disk.cpp`, after you confirm. It
   refuses if the app is open or if the folder is a link. Add an entry there to teach it a new cache.
 - Leftovers moves folders to the trash, after you confirm. It refuses if a program is using them
@@ -60,7 +69,7 @@ Everything else only reads.
 | --- | --- |
 | `src/canvas.cpp` | Drawing: bars, charts, treemap, and sending only what changed |
 | `src/terminal.cpp` | Full-screen mode, keys, mouse |
-| `src/system.cpp` | Processor, memory, network, battery, apps |
+| `src/system.cpp` | Processor, memory, graphics, disk activity, network, fan, battery, apps |
 | `src/disk.cpp` | Folder scanner and cache cleaner |
 | `src/leftovers.cpp` | Duplicate apps and what removed ones left |
 | `src/tmux.cpp` | The line for tmux |
