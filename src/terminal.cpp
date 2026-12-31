@@ -22,8 +22,8 @@ int wake_fd = -1;
 volatile sig_atomic_t quit_requested = 0;
 volatile sig_atomic_t active = 0;
 
-constexpr std::string_view ENTER = "\033[?1049h\033[?25l\033[?1000h\033[?1006h";
-constexpr std::string_view LEAVE = "\033[0m\033[?1006l\033[?1000l\033[?25h\033[?1049l";
+constexpr std::string_view ENTER = "\033[?1049h\033[?25l\033[?1000h\033[?1003h\033[?1006h";
+constexpr std::string_view LEAVE = "\033[0m\033[?1006l\033[?1003l\033[?1000l\033[?25h\033[?1049l";
 
 void emit(std::string_view s) {
     [[maybe_unused]] auto n = write(STDOUT_FILENO, s.data(), s.size());
@@ -100,6 +100,7 @@ std::vector<Event> decode(std::string& buf) {
                 int button = 0, x = 0, y = 0;
                 if (std::sscanf(body.c_str(), "<%d;%d;%d", &button, &x, &y) == 3) {
                     if (button == 0) add(Key::Click, 0, x - 1, y - 1);
+                    else if (button >= 32 && button < 64) add(Key::Move, 0, x - 1, y - 1);
                     else if (button == 64) add(Key::WheelUp, 0, x - 1, y - 1);
                     else if (button == 65) add(Key::WheelDown, 0, x - 1, y - 1);
                 }

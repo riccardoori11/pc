@@ -72,7 +72,14 @@ public:
             else draw(canvas);
             screen.present(canvas);
             const bool busy = tab_waiting() || cleaning_;
-            for (const Event& e : terminal.wait(busy ? 100 : 1000)) on_event(e);
+            // Moving the mouse sends a flood of events, and most change nothing on screen.
+            const auto drawn = Clock::now();
+            bool same = true;
+            while (same && Clock::now() - drawn < 500ms) {
+                const auto events = terminal.wait(busy ? 100 : 1000);
+                same = !events.empty();
+                for (const Event& e : events) same = !on_event(e) && same;
+            }
             if (repaint_) screen.reset(), repaint_ = false;
         }
         scan_progress_.stop = true;
@@ -282,7 +289,8 @@ private:
     void draw_projects(Canvas& c, const Rect& r) {
         const auto report = repos_.get();
         const int activity = r.h >= 24 ? 11 : 0;
-        if (activity) draw_activity(c, {r.x, r.y, r.w, activity}, *report);
+        activity_ = {r.x, r.y, r.w, activity};
+        if (activity) draw_activity(c, activity_, *report, hovered_);
         const Rect rest{r.x, r.y + activity, r.w, r.h - activity};
         const auto shown = visible_repos(*report);
         const int side = r.w >= 130 ? r.w * 35 / 100 : 0;
@@ -333,7 +341,18 @@ private:
         notice_until_ = Clock::now() + 5s;
     }
 
-    void on_event(const Event& e) {
+    // Returns whether the screen may look different now.
+    bool on_event(const Event& e) {
+        if (e.key == Key::Move || e.key == Key::Click) {
+            const auto day = tab_ == REPOS && !tab_waiting() ? activity_day_at(activity_, e.x, e.y) : std::nullopt;
+            const bool changed = std::exchange(hovered_, day) != day;
+            if (e.key == Key::Move) return changed;
+        }
+        act_on(e);
+        return true;
+    }
+
+    void act_on(const Event& e) {
         const char k = e.key == Key::Char ? e.ch : '\0';
         if (k == 3) {  // Ctrl+C
             quit_ = true;
@@ -570,6 +589,8 @@ private:
     int clean_at_ = 0;
     std::set<std::string> ticked_;
     bool all_repos_ = false;
+    Rect activity_{};
+    std::optional<std::int64_t> hovered_;  // the day under the mouse, on the Repos page
 
     Slot<Snapshot> live_;
     Slot<Node> tree_;

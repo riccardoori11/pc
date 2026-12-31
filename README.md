@@ -15,6 +15,7 @@ See what this computer is doing, from the terminal. Written in C++23 with no lib
     pc update          get the newest pc, build it and install it
 
 In the dashboard, `1` to `5` or `Tab` switch pages, the bottom line lists the keys, and the mouse works.
+Point at a day in the Repos page's calendar to see how many commits you made.
 
 The Live page shows the processor, memory, graphics chip, disk and network, and what each app
 takes of them; `s` changes the order. The top line has the fan, the power the laptop is using and

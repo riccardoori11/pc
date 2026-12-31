@@ -9,7 +9,7 @@ namespace pc {
 
 enum class Key {
     Char, Up, Down, Left, Right, Enter, Esc, Tab, BackTab, Backspace,
-    PageUp, PageDown, Home, End, Click, WheelUp, WheelDown
+    PageUp, PageDown, Home, End, Click, Move, WheelUp, WheelDown
 };
 
 struct Event {

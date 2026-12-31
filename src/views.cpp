@@ -454,12 +454,47 @@ void draw_leftovers(Canvas& c, const Rect& r, const LeftoverReport& report) {
 
 // ---------------------------------------------------------------- repos
 
-void draw_activity(Canvas& c, const Rect& r, const RepoReport& report) {
+namespace {
+
+constexpr std::array MONTHS{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+constexpr std::array WEEKDAYS{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+
+std::tm date_of(std::int64_t day) {
+    const std::time_t when = day * 86400;
+    std::tm t{};
+    gmtime_r(&when, &t);
+    return t;
+}
+
+// Where each day sits: a column per week, a row per weekday.
+struct ActivityGrid {
+    std::int64_t today, first;  // first: the Monday at the top left
+    int x, y, step, weeks;
+
+    explicit ActivityGrid(const Rect& in) : today{day_number(std::time(nullptr))}, x{in.x + 4}, y{in.y + 1} {
+        step = (in.w - 4) / 53 >= 3 ? 3 : 2;
+        weeks = std::min(53, (in.w - 4) / step);
+        first = today - (today + 3) % 7 - 7 * (weeks - 1);
+    }
+};
+
+}  // namespace
+
+std::optional<std::int64_t> activity_day_at(const Rect& r, int x, int y) {
+    const ActivityGrid g(r.inner());
+    if (r.h < 10 || !Rect{g.x, g.y, g.weeks * g.step, 7}.has(x, y)) return {};
+    const auto day = g.first + (x - g.x) / g.step * 7 + (y - g.y);
+    return day <= g.today ? std::optional(day) : std::nullopt;
+}
+
+void draw_activity(Canvas& c, const Rect& r, const RepoReport& report, std::optional<std::int64_t> hovered) {
     c.box(r, "Your commits", std::format("{} in the last year", report.commits), color::green);
     const Rect in = r.inner();
-    const auto today = day_number(std::time(nullptr));
-    const int weekday = static_cast<int>((today + 3) % 7);  // 0 is Monday
-    const int left = 4, step = (in.w - left) / 53 >= 3 ? 3 : 2, weeks = std::min(53, (in.w - left) / step);
+    const ActivityGrid g(in);
+    const auto commits_on = [&report](std::int64_t day) {
+        const auto it = report.days.find(day);
+        return it == report.days.end() ? 0 : it->second;
+    };
     int top = 1;
     for (const auto& [day, n] : report.days) top = std::max(top, n);
     auto shade = [top](int n) {
@@ -467,25 +502,21 @@ void draw_activity(Canvas& c, const Rect& r, const RepoReport& report) {
         return n ? mix(Rgb{24, 74, 60}, Rgb{120, 250, 150}, std::sqrt(static_cast<double>(n) / top)) : color::track;
     };
     int last_month = -1, free_from = 0;
-    for (int w = 0; w < weeks; ++w) {
-        const auto monday = today - weekday - 7 * (weeks - 1 - w);
-        const std::time_t when = monday * 86400;
-        std::tm t{};
-        gmtime_r(&when, &t);
-        const int x = in.x + left + w * step;
+    for (int w = 0; w < g.weeks; ++w) {
+        const auto monday = g.first + 7 * w;
+        const std::tm t = date_of(monday);
+        const int x = g.x + w * g.step;
         if (t.tm_mon != last_month && x >= free_from && x + 3 <= in.x + in.w) {
-            static constexpr std::array names{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-            c.text(x, in.y, names[static_cast<std::size_t>(t.tm_mon)], ink(color::dim));
+            c.text(x, in.y, MONTHS[static_cast<std::size_t>(t.tm_mon)], ink(color::dim));
             free_from = x + 5;
             last_month = t.tm_mon;
         }
-        for (int day = 0; day < 7 && monday + day <= today; ++day) {
-            const auto it = report.days.find(monday + day);
-            const Rgb hue = shade(it == report.days.end() ? 0 : it->second);
-            for (int k = 0; k < step - 1; ++k) c.put(x + k, in.y + 1 + day, U'▆', {.fg = hue});
+        for (int day = 0; day < 7 && monday + day <= g.today; ++day) {
+            const Rgb hue = monday + day == hovered ? color::yellow : shade(commits_on(monday + day));
+            for (int k = 0; k < g.step - 1; ++k) c.put(x + k, g.y + day, U'▆', {.fg = hue});
         }
     }
-    if (const int at = in.x + left + weeks * step + 4; at + 26 <= in.x + in.w) {
+    if (const int at = g.x + g.weeks * g.step + 4; at + 26 <= in.x + in.w) {
         const std::array<std::pair<const char*, std::string>, 5> facts{{
             {"last 7 days", std::to_string(report.this_week)},
             {"last 30 days", std::to_string(report.this_month)},
@@ -501,13 +532,24 @@ void draw_activity(Canvas& c, const Rect& r, const RepoReport& report) {
     c.text(in.x, in.y + 1, "Mon", ink(color::dim));
     c.text(in.x, in.y + 3, "Wed", ink(color::dim));
     c.text(in.x, in.y + 5, "Fri", ink(color::dim));
-    int x = in.x + left;
-    const int y = in.y + 8;
-    if (y >= r.y + r.h - 1) return;
-    x += c.text(x, y, "less ", ink(color::dim));
-    for (double part : {0.0, 0.05, 0.25, 0.55, 1.0})
-        x += c.text(x, y, "▆ ", ink(shade(part > 0 ? std::max(1, static_cast<int>(part * top)) : 0)));
-    x += c.text(x, y, "more", ink(color::dim));
+    if (const int y = in.y + 8; y < r.y + r.h - 1) {
+        int x = g.x + c.text(g.x, y, "less ", ink(color::dim));
+        for (double part : {0.0, 0.05, 0.25, 0.55, 1.0})
+            x += c.text(x, y, "▆ ", ink(shade(part > 0 ? std::max(1, static_cast<int>(part * top)) : 0)));
+        c.text(x, y, "more", ink(color::dim));
+    }
+    if (!hovered || *hovered < g.first || *hovered > g.today) return;
+
+    // A label just above the day, moved sideways where it would not fit.
+    const int n = commits_on(*hovered), at = static_cast<int>(*hovered - g.first);
+    const std::tm t = date_of(*hovered);
+    const auto count = n ? std::format(" {} commit{}", n, n == 1 ? "" : "s") : std::string(" No commits");
+    const auto date = std::format("  {} {} {} {} ", WEEKDAYS[static_cast<std::size_t>(t.tm_wday)], t.tm_mday,
+                                  MONTHS[static_cast<std::size_t>(t.tm_mon)], t.tm_year + 1900);
+    const int w = text_width(count) + text_width(date), y = g.y + at % 7 - 1;
+    int x = std::clamp(g.x + at / 7 * g.step - w / 2 + 1, in.x, std::max(in.x, in.x + in.w - w));
+    x += c.text(x, y, count, {.fg = color::black, .bg = color::yellow, .bold = true});
+    c.text(x, y, date, {.fg = color::black, .bg = color::yellow});
 }
 
 void draw_repos(Canvas& c, const Rect& r, const std::vector<const Repo*>& repos, List& list) {

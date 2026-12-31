@@ -1,6 +1,7 @@
 // Draws each screen. The dashboard and the one-shot reports share these.
 #pragma once
 
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -66,7 +67,9 @@ int twins_height(const LeftoverReport& report);
 void draw_twins(Canvas& c, const Rect& r, const LeftoverReport& report);
 void draw_leftovers(Canvas& c, const Rect& r, const LeftoverReport& report);
 
-void draw_activity(Canvas& c, const Rect& r, const RepoReport& report);  // wants 11 rows
+// Wants 11 rows. Says how many commits the day under the mouse had.
+void draw_activity(Canvas& c, const Rect& r, const RepoReport& report, std::optional<std::int64_t> hovered = {});
+std::optional<std::int64_t> activity_day_at(const Rect& r, int x, int y);  // a day_number()
 void draw_repos(Canvas& c, const Rect& r, const std::vector<const Repo*>& repos, List& list);
 void draw_repo_detail(Canvas& c, const Rect& r, const Repo& repo);
 
