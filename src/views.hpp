@@ -3,12 +3,14 @@
 
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
 #include "canvas.hpp"
 #include "disk.hpp"
 #include "health.hpp"
+#include "history.hpp"
 #include "leftovers.hpp"
 #include "repos.hpp"
 #include "system.hpp"
@@ -72,6 +74,20 @@ void draw_activity(Canvas& c, const Rect& r, const RepoReport& report, std::opti
 std::optional<std::int64_t> activity_day_at(const Rect& r, int x, int y);  // a day_number()
 void draw_repos(Canvas& c, const Rect& r, const std::vector<const Repo*>& repos, List& list);
 void draw_repo_detail(Canvas& c, const Rect& r, const Repo& repo);
+
+struct HistoryUi {
+    int period = 1;  // which of history_periods()
+    std::int64_t from{}, to{};
+    bool by_cpu = false;
+    std::optional<int> column{};  // the moment being looked at
+    Rect charts{};                // where the columns are, after drawing
+};
+struct Period {
+    const char *name, *title;
+    std::int64_t seconds;
+};
+std::span<const Period> history_periods();
+void draw_history(Canvas& c, const Rect& r, const History& h, HistoryUi& ui, bool recording);
 
 int checks_height(const HealthReport& report);
 void draw_checks(Canvas& c, const Rect& r, const HealthReport& report);

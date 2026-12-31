@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <clocale>
 #include <cstdlib>
+#include <ctime>
 #include <exception>
 #include <functional>
 #include <iostream>
@@ -18,6 +19,7 @@
 #include "tmux.hpp"
 #include "update.hpp"
 #include "views.hpp"
+#include "watch.hpp"
 
 namespace {
 
@@ -33,6 +35,8 @@ pc leftovers       apps installed twice, and data that removed apps left behind
 pc leftovers NAME  move that data to the trash, after asking
 pc repos           git projects with work only on this computer
 pc health          updates, crashes, services, battery
+pc history [WHEN]  the last hour, day or week, if pc was recording
+pc watch on|off    record in the background, and warn about trouble
 pc tmux            memory, processor and battery, for tmux's status bar
 pc update          get the newest pc, build it and install it
 
@@ -234,10 +238,29 @@ int health() {
     });
 }
 
+int history(const std::string& when) {
+    const auto periods = history_periods();
+    const auto it = std::ranges::find(periods, std::string_view(when), &Period::name);
+    if (it == periods.end()) {
+        std::println(stderr, "pc history: choose hour, day or week, not '{}'", when);
+        return 2;
+    }
+    HistoryUi ui{.period = static_cast<int>(it - periods.begin())};
+    ui.to = std::time(nullptr);
+    ui.from = ui.to - it->seconds;
+    const auto h = read_history(ui.from, ui.to);
+    const int rows = h.moments.empty() ? 4 : 32;
+    return print_report(rows, [&](Canvas& c, int w) { draw_history(c, {0, 0, w, rows}, h, ui, is_watching()); });
+}
+
 // Prints what can follow these words, one per line, for completions/pc.bash.
 int complete(const std::vector<std::string>& before) {
     if (before.empty()) {
-        for (const char* command : {"ram", "disk", "clean", "leftovers", "repos", "health", "tmux", "update", "help"}) std::println("{}", command);
+        for (const char* command : {"ram", "disk", "clean", "leftovers", "repos", "health", "history", "watch", "tmux", "update", "help"}) std::println("{}", command);
+    } else if (before.size() == 1 && before[0] == "history") {
+        for (const auto& p : history_periods()) std::println("{}", p.name);
+    } else if (before.size() == 1 && before[0] == "watch") {
+        std::print("on\noff\n");
     } else if (before[0] == "clean") {
         const auto exists = [](const auto& folder) { return access((home() + "/" + folder).c_str(), F_OK) == 0; };
         for (const auto& c : caches())
@@ -263,6 +286,12 @@ int start(const std::vector<std::string>& args) {
     if (what == "disk" && args.size() <= 2) return disk(args.size() == 2 ? args[1] : home());
     if (what == "clean") return args.size() == 1 ? clean_report() : clean({args.begin() + 1, args.end()});
     if (what == "leftovers") return args.size() == 1 ? leftovers_report() : leftovers({args.begin() + 1, args.end()});
+    if (what == "history" && args.size() <= 2) return history(args.size() == 2 ? args[1] : "day");
+    if (what == "watch" && args.size() == 1) return watch_status();
+    if (what == "watch" && args.size() == 2) {
+        const std::map<std::string, int (*)()> switches{{"on", watch_on}, {"off", watch_off}, {"run", watch_run}};
+        if (const auto it = switches.find(args[1]); it != switches.end()) return it->second();
+    }
     if (what == "update" && args.size() == 1) return update(colors());
     const std::map<std::string, int (*)()> simple{{"ram", ram}, {"tmux", tmux}, {"repos", repos}, {"health", health}};
     if (const auto it = simple.find(what); it != simple.end() && args.size() == 1) return it->second();

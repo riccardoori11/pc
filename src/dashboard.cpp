@@ -17,6 +17,7 @@
 
 #include "terminal.hpp"
 #include "views.hpp"
+#include "watch.hpp"
 
 namespace pc {
 
@@ -25,8 +26,8 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
-enum Tab { LIVE, DISK, CLEAN, REPOS, HEALTH, TABS };
-constexpr std::array NAMES{"Live", "Disk", "Clean", "Repos", "Health"};
+enum Tab { LIVE, DISK, CLEAN, REPOS, HEALTH, HISTORY, TABS };
+constexpr std::array NAMES{"Live", "Disk", "Clean", "Repos", "Health", "History"};
 
 // A result that a background thread fills in and the screen picks up.
 template <class T>
@@ -140,6 +141,7 @@ private:
             case DISK: case CLEAN: return !tree_.get();
             case REPOS: return !repos_.get();
             case HEALTH: return !health_.get();
+            case HISTORY: return false;
             default: return !live_.get();
         }
     }
@@ -156,6 +158,7 @@ private:
         else if (tab_ == DISK) draw_disk(c, body);
         else if (tab_ == CLEAN) draw_clean(c, body);
         else if (tab_ == REPOS) draw_projects(c, body);
+        else if (tab_ == HISTORY) draw_past(c, body);
         else draw_health(c, body, live.get());
         draw_footer(c);
         if (question_) draw_question(c);
@@ -165,8 +168,8 @@ private:
         c.fill({0, 0, c.width(), 1}, color::track);
         int x = c.text(0, 0, " pc ", {.fg = color::black, .bg = color::blue, .bold = true}) + 1;
         for (int i = 0; i < TABS; ++i) {
-            const auto label = std::format(" {} {} ", i + 1, NAMES[static_cast<std::size_t>(i)]);
             const bool on = i == tab_;
+            const auto label = on || c.width() >= 66 ? std::format(" {} {} ", i + 1, NAMES[static_cast<std::size_t>(i)]) : std::format(" {} ", i + 1);
             tabs_[static_cast<std::size_t>(i)] = {x, 0, text_width(label), 1};
             x += c.text(x, 0, label, {.fg = on ? color::text : color::dim, .bg = on ? color::select : color::track, .bold = on});
         }
@@ -174,13 +177,15 @@ private:
         std::tm t{};
         localtime_r(&now, &t);
         std::string right = std::format("{:02}:{:02} ", t.tm_hour, t.tm_min);
-        // Most useful first, as long as there is room.
+        // Most useful first, until there is no more room.
+        bool room = true;
         auto add = [&](const std::string& what) {
-            if (!what.empty() && x + text_width(what) + 3 + text_width(right) < c.width()) right = what + "   " + right;
+            room = room && x + text_width(what) + 3 + text_width(right) < c.width();
+            if (room) right = what + "   " + right;
         };
         if (s) {
             const Battery& b = s->battery;
-            if (b.present) add(std::format("battery {:.0f}%", b.level * 100));
+            if (b.present) add(std::format("{} {:.0f}%", x + 25 < c.width() ? "battery" : "bat", b.level * 100));
             if (b.present && b.watts >= 0.5) add(std::format("{} {:.0f} W", b.charging ? "charging at" : "using", b.watts));
             if (s->fan >= 0) add(s->fan > 0 ? std::format("fan {:.0f} rpm", s->fan) : "fan off");
             add("up " + human_age(s->uptime));
@@ -205,6 +210,7 @@ private:
         else if (tab_ == DISK) hints = {{"↑↓", "move"}, {"Enter", "go in"}, {"←", "go back"}, {"o", "open folder"}, {"r", "rescan"}};
         else if (tab_ == CLEAN) hints = {{"↑↓", "move"}, {"Space", "tick"}, {"a", "tick all"}, {"d", "delete ticked"}, {"o", "open folder"}, {"r", "rescan"}};
         else if (tab_ == REPOS) hints = {{"↑↓", "move"}, {"a", all_repos_ ? "only unsaved" : "show all"}, {"o", "open folder"}, {"r", "refresh"}};
+        else if (tab_ == HISTORY) hints = {{"←→", "look at a moment"}, {"p", history_periods()[next_period()].title}, {"s", history_ui_.by_cpu ? "by memory" : "by processor"}};
         else hints = {{"r", "check again"}};
         hints.insert(hints.end(), {{"Tab", "next page"}, {"q", "close"}});
         int x = 1;
@@ -299,6 +305,19 @@ private:
             draw_repo_detail(c, {rest.x + rest.w - side, rest.y, side, rest.h}, *shown[static_cast<std::size_t>(repo_list_.selected)]);
     }
 
+    std::size_t next_period() const { return (static_cast<std::size_t>(history_ui_.period) + 1) % history_periods().size(); }
+
+    void draw_past(Canvas& c, const Rect& r) {
+        if (Clock::now() >= history_until_) {
+            history_ui_.to = std::time(nullptr);
+            history_ui_.from = history_ui_.to - history_periods()[static_cast<std::size_t>(history_ui_.period)].seconds;
+            history_ = read_history(history_ui_.from, history_ui_.to);
+            recording_ = is_watching();
+            history_until_ = Clock::now() + 30s;
+        }
+        draw_history(c, r, history_, history_ui_, recording_);
+    }
+
     void draw_health(Canvas& c, const Rect& r, const Snapshot* s) {
         const auto report = health_.get();
         const int least = r.h >= 28 ? 14 : r.h >= 19 ? 9 : 0;
@@ -345,7 +364,11 @@ private:
     bool on_event(const Event& e) {
         if (e.key == Key::Move || e.key == Key::Click) {
             const auto day = tab_ == REPOS && !tab_waiting() ? activity_day_at(activity_, e.x, e.y) : std::nullopt;
-            const bool changed = std::exchange(hovered_, day) != day;
+            bool changed = std::exchange(hovered_, day) != day;
+            if (tab_ == HISTORY) {
+                const auto column = history_ui_.charts.has(e.x, e.y) ? std::optional(e.x - history_ui_.charts.x) : std::nullopt;
+                changed |= std::exchange(history_ui_.column, column) != column;
+            }
             if (e.key == Key::Move) return changed;
         }
         act_on(e);
@@ -399,6 +422,7 @@ private:
             else if (tab_ == DISK) disk_event(e, k, step);
             else if (tab_ == CLEAN) clean_event(e, k, step);
             else if (tab_ == REPOS) repo_event(e, k, step);
+            else if (tab_ == HISTORY) history_event(e, k);
         }
     }
 
@@ -573,6 +597,15 @@ private:
             open_in_desktop(shown[static_cast<std::size_t>(std::clamp(repo_list_.selected, 0, static_cast<int>(shown.size()) - 1))]->path);
     }
 
+    void history_event(const Event& e, char k) {
+        const int last = history_ui_.charts.w - 1;
+        if ((e.key == Key::Left || e.key == Key::Right) && last > 0)
+            history_ui_.column = std::clamp(history_ui_.column ? *history_ui_.column + (e.key == Key::Left ? -1 : 1) : last, 0, last);
+        if (e.key == Key::Esc) history_ui_.column.reset();
+        if (k == 's') history_ui_.by_cpu = !history_ui_.by_cpu;
+        if (k == 'p') history_ui_.period = static_cast<int>(next_period()), history_ui_.column.reset(), history_until_ = {};
+    }
+
     // ------------------------------------------------------------ state
 
     Tab tab_ = LIVE;
@@ -591,6 +624,11 @@ private:
     bool all_repos_ = false;
     Rect activity_{};
     std::optional<std::int64_t> hovered_;  // the day under the mouse, on the Repos page
+
+    History history_;
+    HistoryUi history_ui_;
+    Clock::time_point history_until_{};  // when to read it again
+    bool recording_ = false;
 
     Slot<Snapshot> live_;
     Slot<Node> tree_;

@@ -602,6 +602,178 @@ void draw_repo_detail(Canvas& c, const Rect& r, const Repo& repo) {
     if (y == in.y) c.text(in.x, y, repo.problems.empty() ? "Nothing to do here." : repo.problems[0], ink(color::dim), in.w);
 }
 
+// ---------------------------------------------------------------- history
+
+std::span<const Period> history_periods() {
+    static constexpr std::array<Period, 3> all{{{"hour", "the last hour", 3600}, {"day", "the last 24 hours", 86400}, {"week", "the last 7 days", 7 * 86400}}};
+    return all;
+}
+
+namespace {
+
+std::string clock_time(std::int64_t when, bool with_day) {
+    const std::time_t t = when;
+    std::tm at{};
+    localtime_r(&t, &at);
+    return (with_day ? std::format("{} ", WEEKDAYS[static_cast<std::size_t>(at.tm_wday)]) : "") + std::format("{:02}:{:02}", at.tm_hour, at.tm_min);
+}
+
+// The minutes that each column stands for. A column narrower than a minute shows the one it is in.
+std::vector<std::span<const Moment>> into_columns(const History& h, const HistoryUi& ui, int w) {
+    std::vector<std::span<const Moment>> out;
+    const std::span all(h.moments);
+    auto start_of = [&](int i) { return ui.from + (ui.to - ui.from) * i / w; };
+    auto first_after = [&](std::int64_t t) {
+        return static_cast<std::size_t>(std::ranges::upper_bound(all, t, {}, &Moment::when) - all.begin());
+    };
+    for (int i = 0; i < w; ++i) {
+        const auto a = first_after(start_of(i)), b = first_after(start_of(i + 1));
+        if (a < b) out.push_back(all.subspan(a, b - a));
+        else if (a < all.size() && all[a].when - 75 < start_of(i + 1)) out.push_back(all.subspan(a, 1));
+        else out.emplace_back();
+    }
+    return out;
+}
+
+}  // namespace
+
+void draw_history(Canvas& c, const Rect& r, const History& h, HistoryUi& ui, bool recording) {
+    const Period& period = history_periods()[static_cast<std::size_t>(ui.period)];
+    const bool week = period.seconds > 86400;
+    if (h.moments.empty()) {
+        ui.charts = {};
+        c.box(r, "History", period.title, color::cyan);
+        const Rect in = r.inner();
+        c.text(in.x, in.y, std::format("Nothing was recorded in {}.", period.title), {}, in.w);
+        c.text(in.x, in.y + 1, recording ? "Recording is on. The first minute appears here soon."
+                                         : "To record in the background and get warnings, run: pc watch on", ink(color::dim), in.w);
+        return;
+    }
+
+    // One chart above the other, sharing one line of times.
+    const bool battery = std::ranges::any_of(h.moments, [](const Moment& m) { return m.battery >= 0; });
+    const int wanted = battery ? 3 : 2, tall = std::clamp((r.h * 6 / 10 - 1) / wanted, 3, 9);
+    const int charts = std::clamp((r.h - 6) / tall, 1, wanted);
+    const Rect in = Rect{r.x, r.y, r.w, tall}.inner();
+    ui.charts = {in.x, r.y, in.w, charts * tall};
+    if (ui.column && *ui.column >= in.w) ui.column.reset();
+    const auto columns = into_columns(h, ui, in.w);
+    const auto minutes = ui.column ? columns[static_cast<std::size_t>(*ui.column)] : std::span<const Moment>(h.moments);
+
+    auto most = [](std::span<const Moment> m, double Moment::* what) {
+        return m.empty() ? -1 : (*std::ranges::max_element(m, {}, what)).*what;
+    };
+    auto average = [](std::span<const Moment> m, double Moment::* what) {
+        double sum = 0;
+        for (const auto& one : m) sum += one.*what;
+        return m.empty() ? -1 : sum / static_cast<double>(m.size());
+    };
+    auto last = [](std::span<const Moment> m, double Moment::* what) { return m.empty() ? -1 : m.back().*what; };
+    auto chart = [&](int i, const std::string& title, const std::string& right, Rgb accent, Rgb low, Rgb high, auto value) {
+        if (i >= charts) return;
+        const Rect box{r.x, r.y + i * tall, r.w, tall};
+        c.box(box, title, right, accent);
+        std::vector<double> values;
+        for (const auto& m : columns) values.push_back(value(m));
+        const Rect inside = box.inner();
+        c.area(inside, values, low, high);
+        if (ui.column) {
+            const Rect one{inside.x + *ui.column, inside.y, 1, inside.h};
+            c.fill(one, color::select);
+            const double v[] = {values[static_cast<std::size_t>(*ui.column)]};
+            c.area(one, v, color::yellow, color::yellow);
+        }
+    };
+    const auto percent = [](double v) { return v < 0 ? std::string("not recorded") : std::format("{:.0f}%", v * 100); };
+    const double memory = most(minutes, &Moment::memory), cpu = average(minutes, &Moment::cpu), hot = most(minutes, &Moment::temperature);
+    std::string when_where = ui.column ? "" : period.title;
+    if (r.w < 100 && !ui.column && !h.warnings.empty())  // too narrow for the list below
+        when_where += std::format(", {} warning{}", h.warnings.size(), h.warnings.size() == 1 ? "" : "s");
+    chart(0, (ui.column || memory < 0 ? "Memory " : "Memory up to ") + percent(memory), when_where, memory < 0 ? color::dim : heat(memory),
+          color::blue, color::purple, [&](auto m) { return most(m, &Moment::memory); });
+    chart(1, (ui.column || cpu < 0 ? "Processor " : "Processor on average ") + percent(cpu), hot > 0 ? std::format("up to {:.0f}°C", hot) : "",
+          cpu < 0 ? color::dim : heat(cpu), color::green, color::red, [&](auto m) { return average(m, &Moment::cpu); });
+    if (battery) {
+        const double level = last(minutes, &Moment::battery), watts = average(minutes, &Moment::watts);
+        const bool charging = !minutes.empty() && minutes.back().charging;
+        chart(2, (ui.column ? "Battery " : "Battery last at ") + percent(level), !ui.column || watts < 0.5 ? "" : std::format("{} {:.0f} W", charging ? "charging at" : "using", watts),
+              level < 0 ? color::dim : heat(1 - level), color::teal, color::green, [&](auto m) { return last(m, &Moment::battery); });
+    }
+
+    // Times below the charts, and a mark on the moment being looked at.
+    const int line = r.y + charts * tall;
+    const std::int64_t step = week ? 86400 : period.seconds > 3600 ? 3 * 3600 : 600;
+    const std::time_t end = ui.to;
+    std::tm local{};
+    localtime_r(&end, &local);
+    int free_from = in.x;
+    for (auto t = (ui.from + local.tm_gmtoff) / step * step + step - local.tm_gmtoff; t < ui.to; t += step) {
+        const int x = in.x + static_cast<int>((t - ui.from) * in.w / (ui.to - ui.from));
+        const auto label = week ? clock_time(t, true).substr(0, 3) : clock_time(t, false);
+        if (x < free_from || x + text_width(label) > in.x + in.w) continue;
+        c.text(x, line, label, ink(color::dim));
+        free_from = x + text_width(label) + 2;
+    }
+    // Just after the start of a column belongs to it, so name its end, like the recorder does.
+    const auto when = !minutes.empty() ? minutes.back().when : ui.from + (ui.to - ui.from) * (ui.column.value_or(0) + 1) / in.w;
+    if (ui.column) {
+        const auto label = " " + clock_time(when, week) + " ";
+        const int x = std::clamp(in.x + *ui.column - text_width(label) / 2, in.x, std::max(in.x, in.x + in.w - text_width(label)));
+        c.text(x, line, label, {.fg = color::black, .bg = color::yellow, .bold = true});
+    }
+
+    // Who was responsible, and what pc warned about.
+    const Rect rest{r.x, line + 1, r.w, r.y + r.h - line - 1};
+    if (rest.h < 3) return;
+    const int side = r.w >= 100 ? r.w * 45 / 100 : 0;
+    std::map<std::string, AppUse> apps;
+    for (const Moment& m : minutes)
+        for (const AppUse& a : m.apps) {
+            AppUse& u = apps[a.name];
+            u.name = a.name, u.ram = std::max(u.ram, a.ram), u.cpu += a.cpu / static_cast<double>(minutes.size());
+        }
+    std::vector<AppUse> sorted;
+    for (auto& [name, a] : apps) sorted.push_back(std::move(a));
+    std::ranges::stable_sort(sorted, [&ui](const AppUse& a, const AppUse& b) { return ui.by_cpu ? a.cpu > b.cpu : a.ram > b.ram; });
+
+    const Rect box{rest.x, rest.y, rest.w - side, rest.h};
+    c.box(box, ui.column ? "Apps at " + clock_time(when, week) : std::format("Apps over {}", period.title), ui.by_cpu ? "by processor" : "by memory");
+    const Rect a = box.inner();
+    const int cpu_at = a.x + a.w, ram_at = cpu_at - 11, name_w = std::clamp(a.w / 3, 12, 34), bar_w = ram_at - 10 - a.x - name_w;
+    c.text_right(ram_at, a.y, ui.column ? "MEMORY" : "MOST MEM", ink(color::dim));
+    c.text_right(cpu_at, a.y, ui.column ? "CPU" : "AVG CPU", ink(color::dim));
+    c.text(a.x, a.y, "APP", ink(color::dim));
+    if (sorted.empty()) c.text(a.x, a.y + 1, "Not recorded: the computer was off, asleep, or pc was not recording.", ink(color::dim), a.w);
+    for (int i = 0; i < std::min(static_cast<int>(sorted.size()), a.h - 1); ++i) {
+        const AppUse& u = sorted[static_cast<std::size_t>(i)];
+        const int y = a.y + 1 + i;
+        const double part = ui.by_cpu ? u.cpu / std::max(1e-9, sorted[0].cpu) : d(u.ram) / std::max(1.0, d(sorted[0].ram));
+        c.text(a.x, y, u.name, ink(color::text, true), name_w - 1);
+        if (bar_w >= 4) c.bar(a.x + name_w, y, bar_w, part, app_color(u.name), {});
+        c.text_right(ram_at, y, human(d(u.ram)));
+        c.text_right(cpu_at, y, u.cpu < 0.0005 ? "·" : std::format("{:.1f}%", u.cpu * 100), ink(u.cpu < 0.0005 ? color::dim : heat(u.cpu * 3)));
+    }
+    if (!side) return;
+    const Rect warned{rest.x + rest.w - side, rest.y, side, rest.h};
+    c.box(warned, "Warnings", recording ? "recording" : "not recording now", h.warnings.empty() ? color::green : color::orange);
+    const Rect w = warned.inner();
+    if (h.warnings.empty()) c.text(w.x, w.y, std::format("None in {}.", period.title), ink(color::dim), w.w);
+    for (int i = 0, y = w.y; i < static_cast<int>(h.warnings.size()) && y < w.y + w.h; ++i, ++y) {
+        const Warning& one = h.warnings[h.warnings.size() - 1 - static_cast<std::size_t>(i)];
+        const int x = w.x + c.text(w.x, y, clock_time(one.when, period.seconds > 3600), ink(color::dim)) + 2;
+        c.text(x, y, one.title, ink(color::orange, true), w.x + w.w - x);
+        std::string row;
+        for (auto word : words(one.text)) {
+            if (!row.empty() && text_width(row) + 1 + text_width(word) > w.x + w.w - x) {
+                if (++y < w.y + w.h) c.text(x, y, row, ink(color::dim));
+                row.clear();
+            }
+            row += (row.empty() ? "" : " ") + std::string(word);
+        }
+        if (++y < w.y + w.h) c.text(x, y, row, ink(color::dim), w.x + w.w - x);
+    }
+}
+
 // ---------------------------------------------------------------- health
 
 int checks_height(const HealthReport& report) {

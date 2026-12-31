@@ -11,10 +11,12 @@ See what this computer is doing, from the terminal. Written in C++23 with no lib
     pc leftovers NAME  move that data to the trash, after asking
     pc repos           git projects with work only on this computer
     pc health          updates, crashes, services, battery
+    pc history [WHEN]  the last hour, day or week, if pc was recording
+    pc watch on|off    record in the background, and warn about trouble
     pc tmux            memory, processor and battery, for tmux's status bar
     pc update          get the newest pc, build it and install it
 
-In the dashboard, `1` to `5` or `Tab` switch pages, the bottom line lists the keys, and the mouse works.
+In the dashboard, `1` to `6` or `Tab` switch pages, the bottom line lists the keys, and the mouse works.
 Point at a day in the Repos page's calendar to see how many commits you made.
 
 The Live page shows the processor, memory, graphics chip, disk and network, and what each app
@@ -51,6 +53,21 @@ almost empty.
       set -ag status-right " #(~/.local/bin/pc tmux)"
     }
 
+## Recording in the background
+
+`pc watch on` starts a small service that writes down one line a minute: memory, processor,
+battery, temperature, and the largest and busiest apps. The History page and `pc history` show it;
+point at a moment to see which apps were running then. It also sends a notification, at most once
+an hour for the same thing, when
+
+- memory stays 90% full for half a minute,
+- the processor stays at 95°C or more for a minute, or
+- on battery, one app uses a tenth of the processor or more for ten minutes.
+
+It keeps 30 days, about half a megabyte each, in `~/.local/state/pc`. Only you can read them, and
+they never leave this computer. `pc watch` says whether it is on, and `pc watch off` stops it and
+keeps what was recorded. After `pc update` it restarts itself with the new version.
+
 ## What it can change
 
 - `x` in the Live page asks an app to close (SIGTERM), after you confirm with `y`. For a frozen
@@ -60,6 +77,8 @@ almost empty.
   refuses if the app is open or if the folder is a link. Add an entry there to teach it a new cache.
 - Leftovers moves folders to the trash, after you confirm. It refuses if a program is using them
   or if a link is involved. It knows system apps by the list `known_apps()` in `src/leftovers.cpp`.
+- `pc watch on` adds `~/.config/systemd/user/pc-watch.service`, which starts when you log in, and
+  `pc watch off` removes it. It deletes its own recordings after 30 days.
 - Update replaces the installed `pc`.
 
 Everything else only reads.
@@ -73,6 +92,8 @@ Everything else only reads.
 | `src/system.cpp` | Processor, memory, graphics, disk activity, network, fan, battery, apps |
 | `src/disk.cpp` | Folder scanner and cache cleaner |
 | `src/leftovers.cpp` | Duplicate apps and what removed ones left |
+| `src/history.cpp` | The recordings: writing, reading, forgetting |
+| `src/watch.cpp` | `pc watch`: the recorder and its warnings |
 | `src/tmux.cpp` | The line for tmux |
 | `src/repos.cpp`, `src/health.cpp` | Git projects, health checks |
 | `src/update.cpp` | `pc update` |

@@ -52,7 +52,7 @@ public:
     void bar(int x, int y, int w, double fraction, Rgb c, std::optional<Rgb> track = color::track);
     // Parts of a whole, side by side. Each part is a fraction of the full width.
     void stacked(int x, int y, int w, std::span<const std::pair<double, Rgb>> parts);
-    // Filled history chart, newest value on the right. Values are 0..1.
+    // Filled history chart, newest value on the right. Values are 0..1; below 0 leaves a gap.
     void area(const Rect& r, std::span<const double> values, Rgb low, Rgb high);
     // One column group per value, scaled to the largest.
     void columns(const Rect& r, std::span<const int> values, Rgb c);

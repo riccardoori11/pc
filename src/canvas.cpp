@@ -194,7 +194,7 @@ void Canvas::stacked(int x, int y, int w, std::span<const std::pair<double, Rgb>
 void Canvas::area(const Rect& r, std::span<const double> values, Rgb low, Rgb high) {
     for (int i = 0; i < r.w; ++i) {
         auto back = static_cast<std::size_t>(r.w - i);
-        if (back > values.size()) {
+        if (back > values.size() || values[values.size() - back] < 0) {
             put(r.x + i, r.y + r.h - 1, LOWER + 1, {.fg = color::track});
             continue;
         }
