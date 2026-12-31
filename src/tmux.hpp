@@ -7,7 +7,7 @@
 
 namespace pc {
 
-// Memory, processor and battery with tmux's own colour codes. `load` is how many
+// Memory, processor and battery, in red where something is wrong. `load` is how many
 // programs wanted a processor core over the last minute.
 std::string tmux_line(const Snapshot& s, double load);
 

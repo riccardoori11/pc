@@ -32,8 +32,9 @@ Add `-DENABLE_SANITIZERS=ON` for a build that catches memory errors.
 
 ## In tmux's status bar
 
-Add this to `tmux.conf`. It turns red when memory is nearly full, when programs have been
-waiting for the processor for a minute, or when the battery is almost empty.
+Add this to `tmux.conf`. It uses the bar's own colours, and turns red when memory is nearly
+full, when programs have been waiting for the processor for a minute, or when the battery is
+almost empty.
 
     if -F "#{m:*bin/pc tmux*,#{status-right}}" "" {
       set -g status-interval 5
